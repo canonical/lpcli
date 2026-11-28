@@ -86,6 +86,103 @@ const MAX_PUBLIC_TEXT_BYTES: usize = 16 * 1024 * 1024;
 /// Total request and body timeout enforced by [`LaunchpadClient::get_public_text_url()`].
 const PUBLIC_TEXT_TIMEOUT: Duration = Duration::from_secs(120);
 
+// ---------------------------------------------------------------------------
+// Not-found classification
+// ---------------------------------------------------------------------------
+
+/// How a Launchpad 404 response body describes the failed lookup.
+#[derive(Debug, PartialEq, Eq)]
+enum NotFoundBody<'a> {
+    /// The path resolved to a Zope web page instead of a REST resource.
+    WebUiPage,
+    /// The path reached an API object that has no such part.
+    MissingPart {
+        /// Short description of the object that was reached, for example
+        /// `Person desktop-snappers` or `ProductSet`.
+        object: &'a str,
+        /// The path segment or attribute that the object does not provide.
+        name: &'a str,
+    },
+    /// Anything else: a genuinely absent object or an unknown top-level path.
+    Generic,
+}
+
+/// Classify the body of a Launchpad 404 response.
+///
+/// Launchpad serves API 404s as `text/plain` bodies of the form
+/// `Object: <...>, name: '...'`. A web-UI view (for example
+/// `/+git` on a person) fails with a Zope browser page whose template name
+/// leaks into the body, while a genuinely absent object fails on an
+/// application object (`WebServiceApplication`, `MaloneApplication`, ...).
+/// A path that resolves to a real API object but names a part it does not
+/// have fails with that object in the description.
+fn classify_not_found_body(body: &str) -> NotFoundBody<'_> {
+    let body = body.trim();
+    if body.contains("zope.browserpage") || body.contains(".pt object at") {
+        return NotFoundBody::WebUiPage;
+    }
+    let Some(rest) = body.strip_prefix("Object: <") else {
+        return NotFoundBody::Generic;
+    };
+    let Some((object, tail)) = rest.split_once(">, name: ") else {
+        return NotFoundBody::Generic;
+    };
+    let Some(name) = tail
+        .strip_prefix('\'')
+        .and_then(|tail| tail.strip_suffix('\''))
+    else {
+        return NotFoundBody::Generic;
+    };
+    let object = object.split(" object at 0x").next().unwrap_or(object);
+    // Application objects answer for whole top-level namespaces (`bugs`,
+    // `people`, ...), so their 404 means the looked-up object is absent, not
+    // that a web-UI route was mistaken for an API one.
+    if name.is_empty() || object.contains("Application") {
+        return NotFoundBody::Generic;
+    }
+    let object = object.rsplit_once('.').map_or(object, |(_, short)| short);
+    NotFoundBody::MissingPart { object, name }
+}
+
+/// The web-UI URL matching an API URL, when one can be derived.
+///
+/// Only real Launchpad API URLs map cleanly; test servers and other origins
+/// return `None`.
+fn web_ui_url(api_url: &url::Url) -> Option<String> {
+    if api_url.scheme() != "https" || api_url.host_str()? != "api.launchpad.net" {
+        return None;
+    }
+    let path = api_url.path().strip_prefix("/devel")?;
+    let mut web_url = api_url.clone();
+    web_url.set_host(Some("launchpad.net")).ok()?;
+    web_url.set_path(path);
+    web_url.set_query(None);
+    web_url.set_fragment(None);
+    Some(web_url.to_string())
+}
+
+/// Build the [`LpError::NotFound`] message for a 404 response.
+fn not_found_message(api_url: &url::Url, body: &str) -> String {
+    match classify_not_found_body(body) {
+        NotFoundBody::WebUiPage => {
+            let mut message = format!(
+                "'{api_url}' is a Launchpad web-UI page, not a REST API resource. \
+                 Use an lpcli command that reads this data through the API instead."
+            );
+            if let Some(web_url) = web_ui_url(api_url) {
+                message.push_str(&format!(" The web page is {web_url}."));
+            }
+            message
+        }
+        NotFoundBody::MissingPart { object, name } => format!(
+            "'{api_url}' is not a REST API resource: the Launchpad API object \
+             <{object}> has no '{name}' part. This path looks like a web-UI URL \
+             rather than an API resource."
+        ),
+        NotFoundBody::Generic => "The requested resource does not exist on Launchpad.".to_string(),
+    }
+}
+
 // Private response metadata; never infer a rejected generation from the
 // session's current credentials, which may already have changed.
 #[derive(Clone)]
@@ -782,6 +879,17 @@ impl LaunchpadClient {
     // Response handling
     // -----------------------------------------------------------------------
 
+    /// Build the error for an HTTP 404.
+    ///
+    /// The response body is read (no extra request) to tell a Launchpad
+    /// web-UI page or an unsupported sub-path apart from a genuinely absent
+    /// API object; see [`not_found_message`].
+    async fn not_found_error(&self, resp: reqwest::Response) -> LpError {
+        let url = resp.url().clone();
+        let body = resp.text().await.unwrap_or_default();
+        LpError::NotFound(not_found_message(&url, &body))
+    }
+
     pub(crate) async fn handle_response<T: DeserializeOwned>(
         &self,
         mut resp: reqwest::Response,
@@ -815,9 +923,7 @@ impl LaunchpadClient {
             });
         }
         if status == StatusCode::NOT_FOUND {
-            return Err(LpError::NotFound(
-                "The requested resource does not exist on Launchpad.".to_string(),
-            ));
+            return Err(self.not_found_error(resp).await);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
             let retry_after = retry_after_seconds(resp.headers(), SystemTime::now());
@@ -878,9 +984,7 @@ impl LaunchpadClient {
             });
         }
         if status == StatusCode::NOT_FOUND {
-            return Err(LpError::NotFound(
-                "The requested resource does not exist on Launchpad.".to_string(),
-            ));
+            return Err(self.not_found_error(resp).await);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
             let retry_after = retry_after_seconds(resp.headers(), SystemTime::now());
@@ -954,9 +1058,7 @@ impl LaunchpadClient {
             });
         }
         if status == StatusCode::NOT_FOUND {
-            return Err(LpError::NotFound(
-                "The requested resource does not exist on Launchpad.".to_string(),
-            ));
+            return Err(self.not_found_error(resp).await);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
             let retry_after = retry_after_seconds(resp.headers(), SystemTime::now());
@@ -3173,5 +3275,138 @@ mod tests {
 
         ok_mock.assert_async().await;
         not_found_mock.assert_async().await;
+    }
+
+    #[test]
+    fn not_found_body_classification() {
+        let web_view = "Object: <zope.browserpage.simpleviewclass.SimpleViewClass from \
+                        /srv/launchpad/payloads/abc/lib/lp/code/templates/gitlisting.pt \
+                        object at 0x7f00>, name: ''";
+        assert_eq!(classify_not_found_body(web_view), NotFoundBody::WebUiPage);
+        assert_eq!(
+            classify_not_found_body(
+                "Object: <zope.browserpage.metaconfigure.PersonView object at 0x1>, name: ''"
+            ),
+            NotFoundBody::WebUiPage
+        );
+
+        // Genuinely absent objects fail on an application object.
+        assert_eq!(
+            classify_not_found_body(
+                "Object: <lp.systemhomes.WebServiceApplication object at 0x1>, \
+                 name: 'no-such-collection'"
+            ),
+            NotFoundBody::Generic
+        );
+        assert_eq!(
+            classify_not_found_body(
+                "Object: <lp.systemhomes.MaloneApplication object at 0x1>, \
+                 name: '999999999'"
+            ),
+            NotFoundBody::Generic
+        );
+        assert_eq!(classify_not_found_body(""), NotFoundBody::Generic);
+
+        // A real API object reached but lacking the requested part.
+        assert_eq!(
+            classify_not_found_body(
+                "Object: <Person desktop-snappers (Desktop Snappers Team)>, name: 'foo'"
+            ),
+            NotFoundBody::MissingPart {
+                object: "Person desktop-snappers (Desktop Snappers Team)",
+                name: "foo",
+            }
+        );
+        assert_eq!(
+            classify_not_found_body(
+                "Object: <lp.registry.model.product.ProductSet object at 0x1>, name: '+git'"
+            ),
+            NotFoundBody::MissingPart {
+                object: "ProductSet",
+                name: "+git",
+            }
+        );
+    }
+
+    #[test]
+    fn not_found_messages() {
+        let api_url =
+            url::Url::parse("https://api.launchpad.net/devel/~desktop-snappers/+git").unwrap();
+        let web_view = "Object: <zope.browserpage.simpleviewclass.SimpleViewClass from \
+                        /srv/launchpad/payloads/abc/lib/lp/code/templates/gitlisting.pt \
+                        object at 0x1>, name: ''";
+        let message = not_found_message(&api_url, web_view);
+        assert!(message.contains("web-UI page"), "{message}");
+        assert!(
+            message.contains("https://launchpad.net/~desktop-snappers/+git"),
+            "{message}"
+        );
+        assert!(!message.contains("gitlisting.pt"), "{message}");
+
+        assert_eq!(
+            not_found_message(
+                &api_url,
+                "Object: <lp.systemhomes.WebServiceApplication object at 0x1>, name: 'x'"
+            ),
+            "The requested resource does not exist on Launchpad."
+        );
+
+        let message = not_found_message(
+            &api_url,
+            "Object: <Person desktop-snappers (Desktop Snappers Team)>, name: 'foo'",
+        );
+        assert!(message.contains("has no 'foo' part"), "{message}");
+        assert!(message.contains("<Person desktop-snappers"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn api_404_reports_web_ui_pages_and_keeps_generic_not_found() {
+        let mut server = mockito::Server::new_async().await;
+        let web_mock = server
+            .mock("GET", "/~desktop-snappers/+git")
+            .with_status(404)
+            .with_header("content-type", "text/plain;charset=utf-8")
+            .with_body(
+                "Object: <zope.browserpage.simpleviewclass.SimpleViewClass from \
+                 /srv/launchpad/payloads/abc/lib/lp/code/templates/gitlisting.pt \
+                 object at 0x1>, name: ''",
+            )
+            .create_async()
+            .await;
+        let missing_mock = server
+            .mock("GET", "/bugs/999999999")
+            .with_status(404)
+            .with_header("content-type", "text/plain;charset=utf-8")
+            .with_body(
+                "Object: <lp.systemhomes.MaloneApplication object at 0x1>, \
+                 name: '999999999'",
+            )
+            .create_async()
+            .await;
+        let client = LaunchpadClient::new(None).with_base_url(server.url());
+
+        let err = client
+            .get::<serde_json::Value>("/~desktop-snappers/+git")
+            .await
+            .unwrap_err();
+        let LpError::NotFound(message) = err else {
+            panic!("unexpected error: {err:?}");
+        };
+        assert!(message.contains("web-UI page"), "{message}");
+
+        let err = client
+            .get::<serde_json::Value>("/bugs/999999999")
+            .await
+            .unwrap_err();
+        let LpError::NotFound(message) = err else {
+            panic!("unexpected error: {err:?}");
+        };
+        assert_eq!(
+            message,
+            "The requested resource does not exist on Launchpad."
+        );
+
+        web_mock.assert_async().await;
+        missing_mock.assert_async().await;
     }
 }
