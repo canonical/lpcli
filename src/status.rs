@@ -174,10 +174,10 @@ pub async fn check_auth() -> AuthStatus {
     let client = LaunchpadClient::new(Some(creds));
     let username = match client.get::<ApiRoot>("").await {
         Ok(root) => {
-            // `me_link` is "https://api.launchpad.net/devel/+me", which
-            // redirects to the authenticated user's person resource.  Follow
-            // it with another authenticated GET to obtain the real username
-            // from the `name` field.
+            // `me_link` is "https://api.launchpad.net/devel/people/+me",
+            // which redirects to the authenticated user's person resource.
+            // Follow it with another authenticated GET to obtain the real
+            // username from the `name` field.
             if let Some(me_url) = root.me_link {
                 client
                     .get_url::<MePerson>(&me_url)
