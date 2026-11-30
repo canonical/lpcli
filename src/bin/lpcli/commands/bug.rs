@@ -934,25 +934,24 @@ impl BugCommentsRead {
     fn records(&self) -> Records {
         let entries = raw_entries(&self.messages_raw);
         let columns = vec![
-            column("Index", "comment_index"),
             column("Author", "owner_link"),
             column("Date", "date_created"),
             column("Deleted", "date_deleted"),
             column("Subject", "subject"),
             column("Content", "content"),
             column("Comment URL", "self_link"),
+            column("Index", "comment_index"),
         ];
+        let base_len = columns.len() - 1;
         let rows = entries
             .iter()
             .enumerate()
             .map(|(position, entry)| {
-                let mut row = vec![Some(comment_index(entry, position).to_string())];
-                row.extend(
-                    columns
-                        .iter()
-                        .skip(1)
-                        .map(|column| raw_text(entry, column.key)),
-                );
+                let mut row: Vec<Option<String>> = columns[..base_len]
+                    .iter()
+                    .map(|column| raw_text(entry, column.key))
+                    .collect();
+                row.push(Some(comment_index(entry, position).to_string()));
                 row
             })
             .collect();
@@ -1158,9 +1157,11 @@ pub(crate) async fn handle_bug(
     cmd: BugCommand,
     output: &Output,
     quiet: bool,
+    no_input: bool,
     policy: ReadAuthPolicy,
     cache_timeout: std::time::Duration,
 ) -> lpcli::error::Result<()> {
+    let cmd = prepare_bug_command(cmd, no_input, std::io::stdin().is_terminal()).await?;
     let client = read_client(policy, cache_timeout)?;
     let client = if matches!(&cmd, BugCommand::RemoteBugTrackers { .. }) {
         client.with_max_retries(2)
@@ -1168,6 +1169,93 @@ pub(crate) async fn handle_bug(
         client
     };
     bug_outcome(&client, cmd).await?.emit(output, quiet)
+}
+
+/// Resolve file/stdin text inputs before loading credentials so local I/O or
+/// empty-text validation errors surface immediately and do not block Tokio workers.
+pub(crate) async fn prepare_bug_command(
+    cmd: BugCommand,
+    no_input: bool,
+    stdin_is_terminal: bool,
+) -> lpcli::error::Result<BugCommand> {
+    let check_stdin = |file: Option<&str>| -> lpcli::error::Result<()> {
+        if file == Some("-") && no_input && stdin_is_terminal {
+            return Err(LpError::Usage(
+                "cannot read text from terminal stdin when --no-input is set; pipe input or pass a file path".into(),
+            ));
+        }
+        Ok(())
+    };
+
+    match cmd {
+        BugCommand::AddComment {
+            bug_id,
+            message,
+            message_file,
+            attachment_file,
+            attachment_url,
+            attachment_description,
+            attachment_type,
+        } => {
+            check_stdin(message_file.as_deref())?;
+            let has_attachment = attachment_file.is_some() || attachment_url.is_some();
+            let text = tokio::task::spawn_blocking(move || {
+                resolve_new_comment_with_attachment(
+                    message,
+                    message_file.as_deref(),
+                    has_attachment,
+                )
+            })
+            .await
+            .map_err(|e| LpError::Other(format!("Failed to read comment text: {e}")))??;
+            Ok(BugCommand::AddComment {
+                bug_id,
+                message: Some(text),
+                message_file: None,
+                attachment_file,
+                attachment_url,
+                attachment_description,
+                attachment_type,
+            })
+        }
+        BugCommand::EditComment {
+            bug_id,
+            comment_index,
+            message,
+            message_file,
+        } => {
+            check_stdin(message_file.as_deref())?;
+            let text = tokio::task::spawn_blocking(move || {
+                resolve_new_comment(message, message_file.as_deref())
+            })
+            .await
+            .map_err(|e| LpError::Other(format!("Failed to read comment text: {e}")))??;
+            Ok(BugCommand::EditComment {
+                bug_id,
+                comment_index,
+                message: Some(text),
+                message_file: None,
+            })
+        }
+        BugCommand::SetDescription {
+            bug_id,
+            description,
+            description_file,
+        } => {
+            check_stdin(description_file.as_deref())?;
+            let text = tokio::task::spawn_blocking(move || {
+                resolve_new_description(description, description_file.as_deref())
+            })
+            .await
+            .map_err(|e| LpError::Other(format!("Failed to read description text: {e}")))??;
+            Ok(BugCommand::SetDescription {
+                bug_id,
+                description: Some(text),
+                description_file: None,
+            })
+        }
+        other => Ok(other),
+    }
 }
 
 fn attachment_params<'a>(
@@ -1241,8 +1329,13 @@ pub(crate) async fn bug_outcome(
             attachment_description,
             attachment_type,
         } => {
-            let text = resolve_new_comment(message, message_file.as_deref())?;
-            if attachment_file.is_some() || attachment_url.is_some() {
+            let has_attachment = attachment_file.is_some() || attachment_url.is_some();
+            let text = resolve_new_comment_with_attachment(
+                message,
+                message_file.as_deref(),
+                has_attachment,
+            )?;
+            if has_attachment {
                 let params = attachment_params(
                     &text,
                     attachment_file.as_deref(),
@@ -2642,11 +2735,13 @@ pub(crate) fn parse_tags_from_vec(args: &[String]) -> Vec<String> {
 /// text is rejected when it is empty or whitespace-only: Launchpad does not
 /// accept an empty bug description, and an empty pipe or file silently
 /// wiping the current description would be an easy mistake to make.
+pub(crate) const MAX_TEXT_INPUT_BYTES: usize = 1024 * 1024;
+
 pub(crate) fn resolve_new_description(
     description: Option<String>,
     description_file: Option<&str>,
 ) -> lpcli::error::Result<String> {
-    resolve_new_text(description, description_file, "description")
+    resolve_new_text(description, description_file, "description", false)
 }
 
 /// Resolve the new comment text from `--message` or `--message-file`.
@@ -2658,22 +2753,34 @@ pub(crate) fn resolve_new_comment(
     message: Option<String>,
     message_file: Option<&str>,
 ) -> lpcli::error::Result<String> {
-    resolve_new_text(message, message_file, "comment")
+    resolve_new_text(message, message_file, "comment", false)
 }
 
-/// Resolve text supplied inline or from a file, rejecting empty input.
+/// Like [`resolve_new_comment`], but permits empty text when `has_attachment`
+/// is true so attachment-only comments remain supported.
+pub(crate) fn resolve_new_comment_with_attachment(
+    message: Option<String>,
+    message_file: Option<&str>,
+    has_attachment: bool,
+) -> lpcli::error::Result<String> {
+    resolve_new_text(message, message_file, "comment", has_attachment)
+}
+
+/// Resolve text supplied inline or from a file, rejecting empty input unless
+/// `allow_empty` is set.
 fn resolve_new_text(
     text: Option<String>,
     file: Option<&str>,
     what: &str,
+    allow_empty: bool,
 ) -> lpcli::error::Result<String> {
     let text = match (text, file) {
         (Some(text), _) => text,
         (None, Some(path)) => read_text_file(path, what)?,
         (None, None) => unreachable!("clap requires an inline or file text source"),
     };
-    if text.trim().is_empty() {
-        return Err(lpcli::error::LpError::Other(format!(
+    if !allow_empty && text.trim().is_empty() {
+        return Err(lpcli::error::LpError::Usage(format!(
             "the new {what} must not be empty"
         )));
     }
@@ -2685,7 +2792,8 @@ pub(crate) fn read_text_file(path: &str, what: &str) -> lpcli::error::Result<Str
     read_text_source(path, what, std::io::stdin())
 }
 
-/// Read text from `path`, using `stdin` when `path` is `-`.
+/// Read text from `path`, using `stdin` when `path` is `-`, capped at
+/// [`MAX_TEXT_INPUT_BYTES`].
 ///
 /// The reader is a parameter so the stdin branch can be unit tested with a
 /// [`std::io::Cursor`] stand-in.
@@ -2694,31 +2802,77 @@ pub(crate) fn read_text_source<R: std::io::Read>(
     what: &str,
     stdin: R,
 ) -> lpcli::error::Result<String> {
+    read_text_source_bounded(path, what, stdin, MAX_TEXT_INPUT_BYTES)
+}
+
+pub(crate) fn read_text_source_bounded<R: std::io::Read>(
+    path: &str,
+    what: &str,
+    stdin: R,
+    max_bytes: usize,
+) -> lpcli::error::Result<String> {
     if path == "-" {
-        read_text_from_reader(stdin).map_err(|e| {
-            lpcli::error::LpError::Io(std::io::Error::new(
-                e.kind(),
-                format!("Failed to read {what} from standard input: {e}"),
-            ))
+        read_text_from_reader_bounded(stdin, max_bytes).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::InvalidInput {
+                lpcli::error::LpError::Usage(format!(
+                    "The {what} from standard input exceeds the maximum allowed size ({max_bytes} bytes)."
+                ))
+            } else {
+                lpcli::error::LpError::Io(std::io::Error::new(
+                    e.kind(),
+                    format!("Failed to read {what} from standard input: {e}"),
+                ))
+            }
         })
     } else {
-        std::fs::read_to_string(path).map_err(|e| {
+        let file = std::fs::File::open(path).map_err(|e| {
             lpcli::error::LpError::Io(std::io::Error::new(
                 e.kind(),
                 format!("Failed to read {what} file '{}': {e}", path),
             ))
+        })?;
+        read_text_from_reader_bounded(file, max_bytes).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::InvalidInput {
+                lpcli::error::LpError::Usage(format!(
+                    "The {what} file '{}' exceeds the maximum allowed size ({max_bytes} bytes).",
+                    path
+                ))
+            } else {
+                lpcli::error::LpError::Io(std::io::Error::new(
+                    e.kind(),
+                    format!("Failed to read {what} file '{}': {e}", path),
+                ))
+            }
         })
     }
 }
 
-/// Read text from an arbitrary reader.
+/// Read text from an arbitrary reader up to [`MAX_TEXT_INPUT_BYTES`].
 ///
 /// Separated from [`read_text_source`] so the stdin path can be unit tested
 /// with a [`std::io::Cursor`] stand-in.
-pub(crate) fn read_text_from_reader<R: std::io::Read>(mut reader: R) -> std::io::Result<String> {
-    let mut buf = String::new();
-    reader.read_to_string(&mut buf)?;
-    Ok(buf)
+#[cfg(test)]
+pub(crate) fn read_text_from_reader<R: std::io::Read>(reader: R) -> std::io::Result<String> {
+    read_text_from_reader_bounded(reader, MAX_TEXT_INPUT_BYTES)
+}
+
+pub(crate) fn read_text_from_reader_bounded<R: std::io::Read>(
+    reader: R,
+    max_bytes: usize,
+) -> std::io::Result<String> {
+    use std::io::Read as _;
+
+    let mut bytes = Vec::new();
+    reader
+        .take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("input exceeds maximum allowed size of {max_bytes} bytes"),
+        ));
+    }
+    String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
 /// Remove tags from `current_tags` according to the supplied remove flags.

@@ -5589,6 +5589,7 @@ fn resolve_new_description_reads_file() {
 fn resolve_new_description_rejects_empty_text() {
     let err = resolve_new_description(Some(String::new()), None).unwrap_err();
     assert!(err.to_string().contains("must not be empty"), "msg: {err}");
+    assert_eq!(err.exit_code(), 2, "{err}");
 }
 
 /// `resolve_new_description` rejects a whitespace-only `--description` value.
@@ -5596,6 +5597,7 @@ fn resolve_new_description_rejects_empty_text() {
 fn resolve_new_description_rejects_whitespace_only_text() {
     let err = resolve_new_description(Some("  \n\t".into()), None).unwrap_err();
     assert!(err.to_string().contains("must not be empty"), "msg: {err}");
+    assert_eq!(err.exit_code(), 2, "{err}");
 }
 
 /// `resolve_new_description` rejects an empty description file, so an empty
@@ -5608,6 +5610,7 @@ fn resolve_new_description_rejects_empty_file() {
 
     let err = resolve_new_description(None, Some(path.to_str().unwrap())).unwrap_err();
     assert!(err.to_string().contains("must not be empty"), "msg: {err}");
+    assert_eq!(err.exit_code(), 2, "{err}");
 }
 
 /// `resolve_new_comment` accepts inline `--message` text and reads
@@ -5632,12 +5635,20 @@ fn resolve_new_comment_accepts_inline_and_file_text() {
 fn resolve_new_comment_rejects_empty_text_and_files() {
     let err = resolve_new_comment(Some(" \n\t".into()), None).unwrap_err();
     assert!(err.to_string().contains("must not be empty"), "msg: {err}");
+    assert_eq!(err.exit_code(), 2, "{err}");
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("empty.txt");
     std::fs::write(&path, "").unwrap();
     let err = resolve_new_comment(None, Some(path.to_str().unwrap())).unwrap_err();
     assert!(err.to_string().contains("must not be empty"), "msg: {err}");
+    assert_eq!(err.exit_code(), 2, "{err}");
+
+    // Attachment-only `add-comment` permits an empty comment string.
+    assert_eq!(
+        resolve_new_comment_with_attachment(Some(String::new()), None, true).unwrap(),
+        ""
+    );
 }
 
 /// `resolve_new_comment` reports a missing message file by flag-appropriate
@@ -5716,6 +5727,96 @@ fn read_text_from_reader_rejects_non_utf8() {
     let err = read_text_from_reader(Cursor::new(vec![0xff, 0xfe, 0x41]))
         .expect_err("non-UTF-8 input should be an error");
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn read_text_source_bounded_enforces_size_limit_for_files_and_stdin() {
+    use std::io::Cursor;
+
+    let err_stdin =
+        read_text_source_bounded("-", "comment", Cursor::new(b"123456".to_vec()), 5).unwrap_err();
+    assert_eq!(err_stdin.exit_code(), 2, "{err_stdin}");
+    assert!(
+        err_stdin.to_string().contains("exceeds the maximum"),
+        "{err_stdin}"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.txt");
+    std::fs::write(&path, "123456").unwrap();
+    let err_file = read_text_source_bounded(
+        path.to_str().unwrap(),
+        "comment",
+        Cursor::new(Vec::new()),
+        5,
+    )
+    .unwrap_err();
+    assert_eq!(err_file.exit_code(), 2, "{err_file}");
+    assert!(
+        err_file.to_string().contains("exceeds the maximum"),
+        "{err_file}"
+    );
+}
+
+#[tokio::test]
+async fn prepare_bug_command_enforces_no_input_tty_and_validates_before_auth() {
+    let tty_err = prepare_bug_command(
+        BugCommand::EditComment {
+            bug_id: 42,
+            comment_index: 1,
+            message: None,
+            message_file: Some("-".into()),
+        },
+        true,
+        true,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(tty_err.exit_code(), 2, "{tty_err}");
+
+    let missing_file_err = prepare_bug_command(
+        BugCommand::AddComment {
+            bug_id: 42,
+            message: None,
+            message_file: Some("/nonexistent/comment.txt".into()),
+            attachment_file: None,
+            attachment_url: None,
+            attachment_description: None,
+            attachment_type: None,
+        },
+        true,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(missing_file_err, lpcli::error::LpError::Io(_)));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ok.txt");
+    std::fs::write(&path, "Resolved early\n").unwrap();
+    let prepared = prepare_bug_command(
+        BugCommand::EditComment {
+            bug_id: 42,
+            comment_index: 1,
+            message: None,
+            message_file: Some(path.to_str().unwrap().into()),
+        },
+        true,
+        true,
+    )
+    .await
+    .unwrap();
+    match prepared {
+        BugCommand::EditComment {
+            message,
+            message_file,
+            ..
+        } => {
+            assert_eq!(message.as_deref(), Some("Resolved early\n"));
+            assert!(message_file.is_none());
+        }
+        _ => panic!("expected EditComment"),
+    }
 }
 
 // skills command (embedded agent skill documentation)

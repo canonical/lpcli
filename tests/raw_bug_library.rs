@@ -771,6 +771,111 @@ async fn edit_bug_comment_raw_refuses_deleted_or_unknown_comments() {
 }
 
 #[tokio::test]
+async fn edit_bug_comment_raw_rejects_empty_text_without_http_requests() {
+    let mut server = Server::new_async().await;
+    let never = mock_never(&mut server, "GET", "/bugs/42/messages").await;
+
+    for empty in ["", "   \n\t "] {
+        let err = bugs::edit_bug_comment_raw(&client(&server), 42, 1, empty)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LpError::Usage(_)), "{err:?}");
+        assert_eq!(err.exit_code(), 2, "{err}");
+    }
+    never.assert_async().await;
+}
+
+#[tokio::test]
+async fn edit_bug_comment_raw_rejects_non_comment_or_query_smuggled_self_link() {
+    let mut server = Server::new_async().await;
+    let base = server.url();
+    for bad_link in [
+        format!("{base}/bugs/42"),
+        format!("{base}/bugs/42/comments/0?ws.op=deleteContent"),
+    ] {
+        let comments = json!({"entries": [{"self_link": bad_link}]});
+        let list = mock_json(&mut server, "GET", "/bugs/42/messages", &comments).await;
+        let never_bug = mock_never(&mut server, "POST", "/bugs/42").await;
+        let never_comment = mock_never(&mut server, "POST", "/bugs/42/comments/0").await;
+
+        let err = bugs::edit_bug_comment_raw(&client(&server), 42, 0, "fixed")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LpError::Other(_)), "{err:?}");
+        list.assert_async().await;
+        never_bug.assert_async().await;
+        never_comment.assert_async().await;
+    }
+}
+
+#[tokio::test]
+async fn edit_bug_comment_raw_maps_permission_401_and_hints_on_comment_zero() {
+    let mut server = Server::new_async().await;
+    let base = server.url();
+    let comments = json!({"entries": [
+        {"self_link": format!("{base}/bugs/42/comments/0")},
+        {"self_link": format!("{base}/bugs/42/comments/1")}
+    ]});
+
+    // 401 with Launchpad object-permission body -> Unauthorized (exit 5), plus #0 hint.
+    let list_401 = mock_json(&mut server, "GET", "/bugs/42/messages", &comments).await;
+    let edit_401 = server
+        .mock("POST", "/bugs/42/comments/0")
+        .with_status(401)
+        .with_body("Unauthorized: launchpad.Edit permission required")
+        .expect(1)
+        .create_async()
+        .await;
+    let err_401 = bugs::edit_bug_comment_raw(&client(&server), 42, 0, "fixed")
+        .await
+        .unwrap_err();
+    assert!(matches!(err_401, LpError::Unauthorized(_)), "{err_401:?}");
+    assert_eq!(err_401.exit_code(), 5);
+    assert!(
+        err_401.to_string().contains("lpcli bug set-description"),
+        "{err_401}"
+    );
+    assert_all(&[list_401, edit_401]).await;
+
+    // 401 with OAuth expired-token body stays HTTP 401 NotAuthenticated (exit 3).
+    let list_tok = mock_json(&mut server, "GET", "/bugs/42/messages", &comments).await;
+    let edit_tok = server
+        .mock("POST", "/bugs/42/comments/1")
+        .with_status(401)
+        .with_body("Expired token")
+        .expect(1)
+        .create_async()
+        .await;
+    let err_tok = bugs::edit_bug_comment_raw(&client(&server), 42, 1, "fixed")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err_tok, LpError::Api { status: 401, .. }),
+        "{err_tok:?}"
+    );
+    assert_eq!(err_tok.exit_code(), 3);
+    assert_all(&[list_tok, edit_tok]).await;
+
+    // 400 on comment #0 surfaces set-description hint.
+    let list_400 = mock_json(&mut server, "GET", "/bugs/42/messages", &comments).await;
+    let edit_400 = server
+        .mock("POST", "/bugs/42/comments/0")
+        .with_status(400)
+        .with_body("Cannot edit initial bug description message")
+        .expect(1)
+        .create_async()
+        .await;
+    let err_400 = bugs::edit_bug_comment_raw(&client(&server), 42, 0, "fixed")
+        .await
+        .unwrap_err();
+    assert!(
+        err_400.to_string().contains("lpcli bug set-description"),
+        "{err_400}"
+    );
+    assert_all(&[list_400, edit_400]).await;
+}
+
+#[tokio::test]
 async fn add_bug_attachment_raw_reads_back_the_attachment() {
     let mut server = Server::new_async().await;
     let base = server.url();
@@ -1179,6 +1284,48 @@ async fn delete_bug_comment_after_removing_attachment_reports_partial() {
         ],
     );
     assert_all(&[list_comments, list_attachments, remove, delete]).await;
+}
+
+#[tokio::test]
+async fn delete_bug_comment_validates_all_urls_before_removing_any_attachment() {
+    let mut server = Server::new_async().await;
+    let base = server.url();
+    let comment_url = format!("{base}/bugs/42/comments/1");
+    let comments = json!({"entries": [
+        {"self_link": format!("{base}/bugs/42/comments/0"), "index": 0},
+        {"self_link": comment_url, "index": 1}
+    ]});
+    let attachments = json!({"entries": [
+        {
+            "self_link": format!("{base}/bugs/42/+attachment/5"),
+            "message_link": comment_url
+        },
+        {
+            "self_link": "https://evil.example/bugs/42/+attachment/6",
+            "message_link": comment_url
+        }
+    ]});
+    let list_comments = mock_json(&mut server, "GET", "/bugs/42/messages", &comments).await;
+    let list_attachments =
+        mock_json(&mut server, "GET", "/bugs/42/attachments", &attachments).await;
+    let never_remove_first = mock_never(&mut server, "POST", "/bugs/42/+attachment/5").await;
+    let never_delete_comment = mock_never(&mut server, "POST", "/bugs/42/comments/1").await;
+
+    let err = bugs::delete_bug_comment(&client(&server), 42, 1)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("not on the configured Launchpad API origin"),
+        "{err}"
+    );
+    assert_all(&[
+        list_comments,
+        list_attachments,
+        never_remove_first,
+        never_delete_comment,
+    ])
+    .await;
 }
 
 const TASK_PATH: &str = "/ubuntu/+source/apport/+bug/42";

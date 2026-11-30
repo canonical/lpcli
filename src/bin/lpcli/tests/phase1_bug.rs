@@ -1093,6 +1093,56 @@ async fn edit_comment_deleted_comment_is_refused() {
 }
 
 #[tokio::test]
+async fn add_comment_allows_empty_message_with_attachment() {
+    let mut server = isolated_mock_server().await;
+    let base = server.url();
+    let attachment = serde_json::json!({
+        "self_link": format!("{base}/bugs/42/+attachment/9"),
+        "title": "patch.diff",
+        "type": "Patch",
+        "bug_link": format!("{base}/bugs/42"),
+        "data_link": format!("{base}/bugs/42/+attachment/9/data"),
+        "message_link": format!("{base}/bugs/42/comments/4"),
+        "web_link": "https://bugs.launchpad.net/bugs/42/+attachment/9",
+    });
+    let post = server
+        .mock("POST", "/bugs/42")
+        .with_status(201)
+        .with_header("location", &format!("{base}/bugs/42/+attachment/9"))
+        .expect(1)
+        .create_async()
+        .await;
+    let read_back = get(&mut server, "/bugs/42/+attachment/9", &attachment).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let patch_path = dir.path().join("patch.diff");
+    std::fs::write(&patch_path, b"diff --git a/a b/a\n").unwrap();
+
+    let outcome = run(
+        &server,
+        &[
+            "lpcli",
+            "bug",
+            "add-comment",
+            "-b",
+            "42",
+            "-m",
+            "",
+            "--attachment-file",
+            patch_path.to_str().unwrap(),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        render(&outcome, OutputMode::Rich, true),
+        format!("{base}/bugs/42/+attachment/9\n")
+    );
+    post.assert_async().await;
+    read_back.assert_async().await;
+}
+
+#[tokio::test]
 async fn tag_prints_the_updated_bug_entry() {
     let mut server = isolated_mock_server().await;
     let base = server.url();

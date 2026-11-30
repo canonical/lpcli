@@ -822,7 +822,8 @@ enum BugCommand {
     ///
     /// The comment is identified by its index number as shown in
     /// `lpcli bug comments`; with JSON output the index is in
-    /// `lpcli.comment_indexes`. You must be the original author of the comment.
+    /// `lpcli.comment_indexes`. You must be the original author of the comment
+    /// (comment #0 is the bug description; use `lpcli bug set-description` to edit it).
     #[command(
         group(ArgGroup::new("message_source")
             .required(true)
@@ -847,7 +848,7 @@ enum BugCommand {
     /// JSON output includes `lpcli.comment_indexes`, one index per message in
     /// `messages.entries` order (deleted comments included), for use with
     /// `delete-comment` and `edit-comment`. TSV output has the same value in
-    /// its leading `comment_index` column.
+    /// its trailing `comment_index` column.
     Comments {
         /// The Launchpad bug number.
         #[arg(short, long)]
@@ -3126,7 +3127,9 @@ async fn run_command(
             handle_hardware_token(cmd, output, quiet, no_input, cache_timeout).await?
         }
 
-        Command::Bug(cmd) => handle_bug(cmd, output, quiet, policy, cache_timeout).await?,
+        Command::Bug(cmd) => {
+            handle_bug(cmd, output, quiet, no_input, policy, cache_timeout).await?
+        }
         Command::Person(cmd) => handle_person(cmd, output, policy, cache_timeout).await?,
         Command::Package(cmd) => {
             handle_package(cmd, output, quiet, no_input, policy, cache_timeout).await?

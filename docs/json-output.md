@@ -88,7 +88,7 @@ are placed under `lpcli` and are never added to Launchpad entries.
 keeps in the collection. An index is the message's collection position, equal to
 the `/comments/<index>` suffix in its `self_link` and the rich `#N` label; an
 `index` member in the message entry takes precedence when Launchpad sends one.
-`bug comments --format tsv` prints the same value in its first column,
+`bug comments --format tsv` prints the same value in its trailing column,
 `comment_index`, and `delete-comment` / `edit-comment` accept it directly.
 
 `package builds` prints `builds.entries` from the `getBuilds` entries of the
