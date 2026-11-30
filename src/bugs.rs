@@ -17,6 +17,7 @@
 //! | [`set_bug_importance`] | Update the importance of a bug task |
 //! | [`set_bug_assignee`] | Assign a bug task to a Launchpad user |
 //! | [`add_bug_comment`] | Add a comment to a bug |
+//! | [`edit_bug_comment`] | Edit a comment's text in place |
 //! | [`get_bug_comments`] | List comments on a bug |
 //! | [`delete_bug_comment`] | Delete a comment from a bug |
 //! | [`set_bug_description`] | Replace the description of a bug |
@@ -694,6 +695,229 @@ pub async fn add_bug_comment_raw(
     read_created_raw(client, &location, "Posting the comment", &guidance).await
 }
 
+/// Edit the text of a comment on a bug, keeping the old text as a revision.
+///
+/// The comment is identified by its `comment_index`, as shown by
+/// [`get_bug_comments`]. Launchpad's `editContent` operation moves the current
+/// content into the message's revisions and stores `content` as the new text.
+/// The authenticated user must be the original author of the comment;
+/// otherwise Launchpad returns a permissions error.
+///
+/// # Errors
+///
+/// Returns [`LpError::Usage`] if `content` is empty or whitespace-only,
+/// [`crate::error::LpError::LocalNotFound`] if the comment index does not exist
+/// or the comment is deleted, [`crate::error::LpError::Unauthorized`] if the
+/// user is not the author, and [`LpError::Partial`] if the edit was applied but
+/// the updated entry could not be read back.
+pub async fn edit_bug_comment(
+    client: &LaunchpadClient,
+    bug_id: u64,
+    comment_index: u64,
+    content: &str,
+) -> Result<()> {
+    edit_bug_comment_raw(client, bug_id, comment_index, content)
+        .await
+        .map(|_| ())
+}
+
+/// Like [`edit_bug_comment()`], but return the updated message entry.
+///
+/// # Errors
+///
+/// As for [`edit_bug_comment()`], except that a successful edit whose read-back
+/// fails returns [`LpError::Partial`]: the text was already changed, so check
+/// the comment before retrying.
+pub async fn edit_bug_comment_raw(
+    client: &LaunchpadClient,
+    bug_id: u64,
+    comment_index: u64,
+    content: &str,
+) -> Result<Raw<BugComment>> {
+    use std::collections::HashMap;
+
+    if content.trim().is_empty() {
+        return Err(LpError::Usage(
+            "The new comment text must not be empty.".into(),
+        ));
+    }
+
+    let comments = get_bug_comments(client, bug_id).await?;
+    let comment = find_bug_comment(&comments, bug_id, comment_index)?;
+    if comment.date_deleted.is_some() {
+        return Err(LpError::LocalNotFound(format!(
+            "Comment #{comment_index} on bug #{bug_id} is deleted and cannot be edited."
+        )));
+    }
+    let comment_url = comment.self_link.as_deref().ok_or_else(|| {
+        LpError::Other(format!(
+            "Comment #{comment_index} on bug #{bug_id} has no API self_link."
+        ))
+    })?;
+    let comment_url = validate_bug_comment_url(client, comment_url)?;
+
+    let mut params = HashMap::new();
+    params.insert("ws.op", "editContent");
+    params.insert("new_content", content);
+    client
+        .post_url_ok(comment_url, &params)
+        .await
+        .map_err(|error| comment_permission_error(error, bug_id, comment_index))?;
+
+    client.get_url_raw(comment_url).await.map_err(|error| {
+        LpError::Partial(format!(
+            "Editing comment #{comment_index} on bug #{bug_id} succeeded, but the \
+             updated comment could not be read back: {error}. The new text was \
+             applied; check `lpcli bug comments -b {bug_id}` before retrying."
+        ))
+    })
+}
+
+/// Find a comment by its index in a bug's message collection.
+///
+/// Launchpad does not send an `index` member for production message entries;
+/// the collection position is the value that matches the `/comments/<index>`
+/// suffix in the comment's `self_link` and the rich `#N` label. Deleted
+/// comments stay in the collection, so positions remain stable. An `index`
+/// member is preferred when Launchpad does send one.
+fn find_bug_comment(
+    comments: &[BugComment],
+    bug_id: u64,
+    comment_index: u64,
+) -> Result<&BugComment> {
+    comments
+        .iter()
+        .enumerate()
+        .find(|(position, comment)| comment.index.unwrap_or(*position as u64) == comment_index)
+        .map(|(_, comment)| comment)
+        .ok_or_else(|| {
+            LpError::LocalNotFound(format!(
+                "Comment #{comment_index} does not exist on bug #{bug_id}."
+            ))
+        })
+}
+
+fn validate_bug_comment_url<'a>(client: &LaunchpadClient, comment_url: &'a str) -> Result<&'a str> {
+    let trimmed = comment_url.trim();
+    ensure_same_api_origin(client, trimmed, "Comment URL")?;
+    let parsed = url::Url::parse(trimmed).map_err(|_| {
+        LpError::Other(format!(
+            "Comment URL '{}' is not a valid URL.",
+            crate::download::redact_url_for_display(trimmed)
+        ))
+    })?;
+    if parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !has_numeric_resource_tail(parsed.path(), "comments")
+    {
+        return Err(LpError::Other(format!(
+            "Comment URL '{}' is not a Launchpad bug comment resource (expected '/comments/<index>' without query or fragment).",
+            crate::download::redact_url_for_display(trimmed)
+        )));
+    }
+    Ok(trimmed)
+}
+
+fn validate_bug_attachment_url<'a>(
+    client: &LaunchpadClient,
+    attachment_url: &'a str,
+) -> Result<&'a str> {
+    let trimmed = attachment_url.trim();
+    ensure_same_api_origin(client, trimmed, "Attachment URL")?;
+    let parsed = url::Url::parse(trimmed).map_err(|_| {
+        LpError::Other(format!(
+            "Attachment URL '{}' is not a valid URL.",
+            crate::download::redact_url_for_display(trimmed)
+        ))
+    })?;
+    if parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !has_numeric_resource_tail(parsed.path(), "+attachment")
+    {
+        return Err(LpError::Other(format!(
+            "Attachment URL '{}' is not a Launchpad bug attachment resource (expected '/+attachment/<id>' without query or fragment).",
+            crate::download::redact_url_for_display(trimmed)
+        )));
+    }
+    Ok(trimmed)
+}
+
+fn has_numeric_resource_tail(path: &str, marker: &str) -> bool {
+    let mut parts = path.trim_end_matches('/').rsplit('/');
+    let Some(id) = parts.next() else {
+        return false;
+    };
+    let Some(segment) = parts.next() else {
+        return false;
+    };
+    segment == marker && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_launchpad_permission_401(message: &str) -> bool {
+    let trimmed = message.trim();
+    if trimmed.is_empty()
+        || [
+            "Expired token",
+            "Unknown access token",
+            "Unknown consumer",
+            "Invalid ",
+            "Nonce ",
+            "Timestamp ",
+        ]
+        .iter()
+        .any(|prefix| trimmed.starts_with(prefix))
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    trimmed.contains("launchpad.Edit")
+        || trimmed.starts_with("Unauthorized")
+        || lower.contains("permission")
+        || lower.contains("author")
+}
+
+/// Explain an author-only comment edit when Launchpad denies permission.
+fn comment_permission_error(error: LpError, bug_id: u64, comment_index: u64) -> LpError {
+    let desc_hint = if comment_index == 0 {
+        " (Comment #0 is the bug description; use `lpcli bug set-description` to edit it.)"
+    } else {
+        ""
+    };
+    match error {
+        LpError::Api {
+            status: 403,
+            message,
+        } => {
+            let detail = message
+                .strip_prefix("Permission denied. Verify your Launchpad account has the required permissions.")
+                .unwrap_or(&message)
+                .trim();
+            let suffix = if detail.is_empty() {
+                String::new()
+            } else {
+                format!(" {detail}")
+            };
+            LpError::Unauthorized(format!(
+                "Permission denied editing comment #{comment_index} on bug #{bug_id}: a comment can only be edited by its original author with write permissions.{suffix}{desc_hint}"
+            ))
+        }
+        LpError::Api {
+            status: 401,
+            message,
+        } if is_launchpad_permission_401(&message) => LpError::Unauthorized(format!(
+            "Permission denied editing comment #{comment_index} on bug #{bug_id}: a comment can only be edited by its original author with write permissions. {message}{desc_hint}"
+        )),
+        LpError::Api {
+            status: 400,
+            message,
+        } if comment_index == 0 => LpError::Api {
+            status: 400,
+            message: format!("{message}{desc_hint}"),
+        },
+        other => other,
+    }
+}
+
 /// Fetch comments for a bug.
 pub async fn get_bug_comments(client: &LaunchpadClient, bug_id: u64) -> Result<Vec<BugComment>> {
     Collection::fetch_all(client, &bug_collection_url(client, bug_id, "messages")).await
@@ -735,27 +959,21 @@ pub async fn delete_bug_comment(
         get_bug_attachments(client, bug_id),
     )?;
 
-    let comment = comments
-        .iter()
-        .enumerate()
-        .find(|(i, comment)| comment.index.unwrap_or(*i as u64) == comment_index)
-        .map(|(_, comment)| comment)
-        .ok_or_else(|| {
-            crate::error::LpError::LocalNotFound(format!(
-                "Comment #{comment_index} does not exist on bug #{bug_id}."
-            ))
-        })?;
+    let comment = find_bug_comment(&comments, bug_id, comment_index)?;
     let comment_url = comment.self_link.as_deref().ok_or_else(|| {
         crate::error::LpError::Other(format!(
             "Comment #{comment_index} on bug #{bug_id} has no API self_link."
         ))
     })?;
+    let comment_url = validate_bug_comment_url(client, comment_url)?;
 
-    // Remove any attachments associated with this comment.
-    let comment_attachments: Vec<_> = attachments
+    // Remove any attachments associated with this comment after validating every URL upfront.
+    let comment_attachments: Vec<&str> = attachments
         .iter()
-        .filter(|a| a.message_link.as_deref() == Some(comment_url) && a.self_link.is_some())
-        .collect();
+        .filter(|a| a.message_link.as_deref() == Some(comment_url))
+        .filter_map(|a| a.self_link.as_deref())
+        .map(|url| validate_bug_attachment_url(client, url))
+        .collect::<Result<Vec<_>>>()?;
 
     // Once an attachment is removed, a later failure leaves the comment
     // partially deleted, so report what was already applied.
@@ -773,8 +991,7 @@ pub async fn delete_bug_comment(
             ))
         }
     };
-    for attachment in &comment_attachments {
-        let attachment_url = attachment.self_link.as_deref().unwrap();
+    for &attachment_url in &comment_attachments {
         let mut params = HashMap::new();
         params.insert("ws.op", "removeFromBug");
         client
@@ -2545,11 +2762,18 @@ fn ensure_same_api_origin(client: &LaunchpadClient, url_text: &str, what: &str) 
             "The configured Launchpad API base URL '{api_base}' is not a valid URL."
         ))
     })?;
-    let url = url::Url::parse(url_text.trim())
-        .map_err(|_| LpError::Other(format!("{what} '{url_text}' is not a valid URL.")))?;
+    let trimmed = url_text.trim();
+    let safe = crate::download::redact_url_for_display(trimmed);
+    let url = url::Url::parse(trimmed)
+        .map_err(|_| LpError::Other(format!("{what} '{safe}' is not a valid URL.")))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(LpError::Other(format!(
+            "{what} '{safe}' must not contain embedded credentials."
+        )));
+    }
     if url.origin() != api.origin() {
         return Err(LpError::Other(format!(
-            "{what} '{url_text}' is not on the configured Launchpad API origin \
+            "{what} '{safe}' is not on the configured Launchpad API origin \
              '{}'; a request to it would be sent with Launchpad credentials. \
              Pass a URL on the configured API server.",
             api.origin().ascii_serialization()
@@ -3678,19 +3902,69 @@ mod tests {
         )
         .unwrap();
         // Exact scheme/hostname/effective-port comparison: deceptive host
-        // suffixes, scheme mismatches, port mismatches, non-http(s) schemes
-        // and malformed URLs are all rejected.
+        // suffixes, scheme mismatches, port mismatches, non-http(s) schemes,
+        // embedded credentials, and malformed URLs are all rejected.
         for foreign in [
             "https://api.launchpad.net.evil.com/devel/bugs/42",
             "http://api.launchpad.net/devel/bugs/42",
             "https://api.launchpad.net:8443/devel/bugs/42",
             "ftp://api.launchpad.net/devel/bugs/42",
+            "https://user:secretpw@api.launchpad.net/devel/bugs/42",
+            "https://user:secretpw@evil.example/devel/bugs/42?oauth_token=toksecret",
             "/devel/bugs/42",
             "not a url",
         ] {
+            let err = ensure_same_api_origin(&client, foreign, "Bug task URL")
+                .expect_err("foreign or unsafe URL must be rejected");
+            let msg = err.to_string();
+            assert!(!msg.contains("secretpw"), "{foreign}: {msg}");
+            assert!(!msg.contains("toksecret"), "{foreign}: {msg}");
+        }
+
+        // Comment and attachment resource path validators accept trimmed canonical paths
+        // and reject query strings, fragments, and non-resource paths.
+        assert_eq!(
+            validate_bug_comment_url(
+                &client,
+                " https://api.launchpad.net/devel/bugs/42/comments/0 "
+            )
+            .unwrap(),
+            "https://api.launchpad.net/devel/bugs/42/comments/0"
+        );
+        assert_eq!(
+            validate_bug_comment_url(&client, "https://api.launchpad.net/1.0/bugs/42/comments/12")
+                .unwrap(),
+            "https://api.launchpad.net/1.0/bugs/42/comments/12"
+        );
+        assert_eq!(
+            validate_bug_attachment_url(
+                &client,
+                "https://api.launchpad.net/devel/bugs/42/+attachment/5"
+            )
+            .unwrap(),
+            "https://api.launchpad.net/devel/bugs/42/+attachment/5"
+        );
+        for bad_comment in [
+            "https://api.launchpad.net/devel/bugs/42",
+            "https://api.launchpad.net/devel/~me",
+            "https://api.launchpad.net/devel/bugs/42/comments/abc",
+            "https://api.launchpad.net/devel/bugs/42/comments/1?ws.op=deleteContent",
+            "https://api.launchpad.net/devel/bugs/42/comments/1#frag",
+            "https://user:pw@api.launchpad.net/devel/bugs/42/comments/1",
+        ] {
             assert!(
-                ensure_same_api_origin(&client, foreign, "Bug task URL").is_err(),
-                "'{foreign}' must be rejected by the API origin guard"
+                validate_bug_comment_url(&client, bad_comment).is_err(),
+                "{bad_comment}"
+            );
+        }
+        for bad_attachment in [
+            "https://api.launchpad.net/devel/bugs/42/comments/1",
+            "https://api.launchpad.net/devel/bugs/42/+attachment/5?ws.op=removeFromBug",
+            "https://api.launchpad.net/devel/bugs/42/+attachment/abc",
+        ] {
+            assert!(
+                validate_bug_attachment_url(&client, bad_attachment).is_err(),
+                "{bad_attachment}"
             );
         }
     }
