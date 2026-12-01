@@ -131,8 +131,8 @@ enum NotFoundBody<'a> {
 /// have fails with that object in the description.
 fn classify_not_found_body(body: &str) -> NotFoundBody<'_> {
     let body = body.trim();
-    if body.contains("zope.browserpage") || body.contains(".pt object at") {
-        return NotFoundBody::WebUiPage;
+    if body.contains(['\r', '\n']) {
+        return NotFoundBody::Generic;
     }
     let Some(rest) = body.strip_prefix("Object: <") else {
         return NotFoundBody::Generic;
@@ -140,6 +140,12 @@ fn classify_not_found_body(body: &str) -> NotFoundBody<'_> {
     let Some((object, tail)) = rest.split_once(">, name: ") else {
         return NotFoundBody::Generic;
     };
+    if tail.starts_with('\'')
+        && (object.starts_with("zope.browserpage.")
+            || (object.contains(" from /") && object.contains(".pt object at 0x")))
+    {
+        return NotFoundBody::WebUiPage;
+    }
     let Some(name) = tail
         .strip_prefix('\'')
         .and_then(|tail| tail.strip_suffix('\''))
@@ -172,15 +178,18 @@ fn classify_not_found_body(body: &str) -> NotFoundBody<'_> {
 /// Only real Launchpad API URLs map cleanly; test servers and other origins
 /// return `None`.
 fn web_ui_url(api_url: &url::Url) -> Option<String> {
-    if api_url.scheme() != "https" || api_url.host_str()? != "api.launchpad.net" {
+    if api_url.scheme() != "https"
+        || api_url.host_str()? != "api.launchpad.net"
+        || api_url.port_or_known_default() != Some(443)
+    {
         return None;
     }
-    let path = api_url.path().strip_prefix("/devel")?;
-    let mut web_url = api_url.clone();
-    web_url.set_host(Some("launchpad.net")).ok()?;
-    web_url.set_path(path);
-    web_url.set_query(None);
-    web_url.set_fragment(None);
+    let rest = match api_url.path() {
+        "/devel" => "",
+        path => path.strip_prefix("/devel/")?,
+    };
+    let mut web_url = url::Url::parse("https://launchpad.net/").ok()?;
+    web_url.set_path(&format!("/{rest}"));
     Some(web_url.to_string())
 }
 
@@ -201,9 +210,13 @@ fn not_found_message(api_url: &url::Url, body: &str) -> String {
             message
         }
         NotFoundBody::MissingPart { object, name } => {
+            let safe_object =
+                crate::error::redact_secrets(&crate::download::sanitize_terminal_fragment(object));
+            let safe_name =
+                crate::error::redact_secrets(&crate::download::sanitize_terminal_fragment(name));
             let mut message = format!(
                 "'{display_url}' does not exist on the Launchpad API: the object \
-                 <{object}> has no '{name}' part."
+                 <{safe_object}> has no '{safe_name}' part."
             );
             // A `+`-prefixed part is the shape of a web-UI view. A plain part
             // is usually a misspelt object name, where "web-UI URL" would
@@ -3416,6 +3429,37 @@ mod tests {
             classify_not_found_body("Object: <Person desktop-snappers>, name: ''"),
             NotFoundBody::Generic
         );
+        // Display names or HTML pages mentioning Zope browser-page markers
+        // outside the Zope class/template framing must not misclassify.
+        assert_eq!(
+            classify_not_found_body("Object: <Person alice (zope.browserpage)>, name: 'badpart'"),
+            NotFoundBody::MissingPart {
+                object: "Person alice (zope.browserpage)",
+                name: "badpart",
+            }
+        );
+        assert_eq!(
+            classify_not_found_body(
+                "<html>proxy error mentioning zope.browserpage and .pt object at 0x1</html>"
+            ),
+            NotFoundBody::Generic
+        );
+        // Multi-line bodies are rejected, while a trailing newline is trimmed.
+        assert_eq!(
+            classify_not_found_body("Object: <Foo>, name: 'a'\nline two 'b'"),
+            NotFoundBody::Generic
+        );
+        assert_eq!(
+            classify_not_found_body("Object: <Foo>, name: 'a'\r\nline two 'b'"),
+            NotFoundBody::Generic
+        );
+        assert_eq!(
+            classify_not_found_body("Object: <Product object at 0x1>, name: 'foo'\n"),
+            NotFoundBody::MissingPart {
+                object: "Product",
+                name: "foo",
+            }
+        );
     }
 
     #[test]
@@ -3424,6 +3468,27 @@ mod tests {
             url::Url::parse("https://api.launchpad.net/devel/~x/+git?ws.op=foo#frag").unwrap();
         assert_eq!(
             web_ui_url(&api).as_deref(),
+            Some("https://launchpad.net/~x/+git")
+        );
+        let with_userinfo =
+            url::Url::parse("https://user:secretpw@api.launchpad.net/devel/~x/+git").unwrap();
+        assert_eq!(
+            web_ui_url(&with_userinfo).as_deref(),
+            Some("https://launchpad.net/~x/+git")
+        );
+        let root_devel = url::Url::parse("https://api.launchpad.net/devel").unwrap();
+        assert_eq!(
+            web_ui_url(&root_devel).as_deref(),
+            Some("https://launchpad.net/")
+        );
+        let prefix_collision = url::Url::parse("https://api.launchpad.net/developer/~x").unwrap();
+        assert_eq!(web_ui_url(&prefix_collision), None);
+        let custom_port = url::Url::parse("https://api.launchpad.net:8443/devel/~x/+git").unwrap();
+        assert_eq!(web_ui_url(&custom_port), None);
+        let explicit_default_port =
+            url::Url::parse("https://api.launchpad.net:443/devel/~x/+git").unwrap();
+        assert_eq!(
+            web_ui_url(&explicit_default_port).as_deref(),
             Some("https://launchpad.net/~x/+git")
         );
         let http = url::Url::parse("http://api.launchpad.net/devel/~x").unwrap();
@@ -3472,9 +3537,9 @@ mod tests {
         );
         assert!(message.contains("web-UI URL"), "{message}");
 
-        // Query parameters and fragments must not leak into the message.
+        // Userinfo, query parameters, and fragments must not leak into either URL.
         let secret_url = url::Url::parse(
-            "https://api.launchpad.net/devel/~x/+git?oauth_token=secret-token#frag",
+            "https://user:secretpw@api.launchpad.net/devel/~x/+git?oauth_token=secret-token#frag",
         )
         .unwrap();
         let message = not_found_message(
@@ -3485,9 +3550,24 @@ mod tests {
             message.contains("https://api.launchpad.net/devel/~x/+git"),
             "{message}"
         );
+        assert!(
+            message.contains("https://launchpad.net/~x/+git"),
+            "{message}"
+        );
+        assert!(!message.contains("user"), "{message}");
+        assert!(!message.contains("secretpw"), "{message}");
         assert!(!message.contains("secret-token"), "{message}");
         assert!(!message.contains('?'), "{message}");
         assert!(!message.contains("frag"), "{message}");
+
+        // Server-supplied object and name fragments must be sanitized and redacted.
+        let unsafe_body =
+            "Object: <Person \x1b[31malice\u{202E}>, name: 'oauth_token=leaked-value'";
+        let message = not_found_message(&api_url, unsafe_body);
+        assert!(!message.contains('\x1b'), "{message}");
+        assert!(!message.contains('\u{202E}'), "{message}");
+        assert!(!message.contains("leaked-value"), "{message}");
+        assert!(message.contains("[redacted]"), "{message}");
     }
 
     #[tokio::test]
