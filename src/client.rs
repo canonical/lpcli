@@ -149,20 +149,21 @@ fn classify_not_found_body(body: &str) -> NotFoundBody<'_> {
     let object = object
         .split_once(" object at 0x")
         .map_or(object, |(head, _)| head);
+    // Shorten Python model paths (`lp.registry.model.product.ProductSet`) to
+    // their class name, but leave human descriptions with spaces intact: a
+    // person's name may itself contain a dot or the word "Application".
+    let (object, is_application) = if object.contains(' ') {
+        (object, false)
+    } else {
+        let class = object.rsplit_once('.').map_or(object, |(_, short)| short);
+        (class, class.contains("Application"))
+    };
     // Application objects answer for whole top-level namespaces (`bugs`,
     // `people`, ...), so their 404 means the looked-up object is absent, not
     // that a web-UI route was mistaken for an API one.
-    if name.is_empty() || object.contains("Application") {
+    if name.is_empty() || is_application {
         return NotFoundBody::Generic;
     }
-    // Shorten Python model paths (`lp.registry.model.product.ProductSet`) to
-    // their class name, but leave human descriptions with spaces intact: a
-    // person's name may itself contain a dot.
-    let object = if object.contains(' ') {
-        object
-    } else {
-        object.rsplit_once('.').map_or(object, |(_, short)| short)
-    };
     NotFoundBody::MissingPart { object, name }
 }
 
@@ -185,10 +186,13 @@ fn web_ui_url(api_url: &url::Url) -> Option<String> {
 
 /// Build the [`LpError::NotFound`] message for a 404 response.
 fn not_found_message(api_url: &url::Url, body: &str) -> String {
+    // `api_url` may carry query parameters (for example an OAuth token), so
+    // only show the redacted form. Derive the web page from the raw URL.
+    let display_url = crate::download::redact_url_for_display(api_url.as_str());
     match classify_not_found_body(body) {
         NotFoundBody::WebUiPage => {
             let mut message = format!(
-                "'{api_url}' is a Launchpad web-UI page, not a REST API resource. \
+                "'{display_url}' is a Launchpad web-UI page, not a REST API resource. \
                  Use an lpcli command that reads this data through the API instead."
             );
             if let Some(web_url) = web_ui_url(api_url) {
@@ -198,7 +202,7 @@ fn not_found_message(api_url: &url::Url, body: &str) -> String {
         }
         NotFoundBody::MissingPart { object, name } => {
             let mut message = format!(
-                "'{api_url}' does not exist on the Launchpad API: the object \
+                "'{display_url}' does not exist on the Launchpad API: the object \
                  <{object}> has no '{name}' part."
             );
             // A `+`-prefixed part is the shape of a web-UI view. A plain part
@@ -3396,6 +3400,17 @@ mod tests {
                 name: "x",
             }
         );
+        // Only a class name containing "Application" identifies a namespace;
+        // a display name that merely contains the word does not.
+        assert_eq!(
+            classify_not_found_body(
+                "Object: <Person application-team (Application Team)>, name: 'x'"
+            ),
+            NotFoundBody::MissingPart {
+                object: "Person application-team (Application Team)",
+                name: "x",
+            }
+        );
         // An empty name is never a useful "missing part".
         assert_eq!(
             classify_not_found_body("Object: <Person desktop-snappers>, name: ''"),
@@ -3456,6 +3471,23 @@ mod tests {
             "Object: <lp.registry.model.product.ProductSet object at 0x1>, name: '+git'",
         );
         assert!(message.contains("web-UI URL"), "{message}");
+
+        // Query parameters and fragments must not leak into the message.
+        let secret_url = url::Url::parse(
+            "https://api.launchpad.net/devel/~x/+git?oauth_token=secret-token#frag",
+        )
+        .unwrap();
+        let message = not_found_message(
+            &secret_url,
+            "Object: <zope.browserpage.metaconfigure.PersonView object at 0x1>, name: ''",
+        );
+        assert!(
+            message.contains("https://api.launchpad.net/devel/~x/+git"),
+            "{message}"
+        );
+        assert!(!message.contains("secret-token"), "{message}");
+        assert!(!message.contains('?'), "{message}");
+        assert!(!message.contains("frag"), "{message}");
     }
 
     #[tokio::test]
