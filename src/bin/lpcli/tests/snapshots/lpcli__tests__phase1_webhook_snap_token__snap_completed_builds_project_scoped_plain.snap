@@ -1,0 +1,11 @@
+---
+source: src/bin/lpcli/tests/phase1_webhook_snap_token.rs
+expression: "redact_text(&rendered, base)"
+---
+1 completed build found. More builds match; raise --limit to see them.
+
+Date built: 2024-05-10 10:26
+Arch: amd64
+State: Successfully built
+Upload status: Uploaded
+Title: amd64 build of my-snap snap package in ubuntu jammy-updates

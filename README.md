@@ -908,6 +908,10 @@ lpcli snap completed-builds --owner my-username --name my-snap --limit 5
 # Show a recipe together with its last completed build
 lpcli snap show --owner my-username --name my-snap --last-build
 
+# Address a recipe that belongs to a project (~owner/project/+snap/name).
+# Only needed to disambiguate: otherwise the project is resolved automatically.
+lpcli snap completed-builds --owner my-team --name my-snap --project my-project
+
 # Request new builds for a snap recipe
 lpcli snap request-builds --owner my-username --name my-snap
 ```

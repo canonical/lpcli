@@ -819,6 +819,169 @@ async fn snap_completed_builds_without_history_prints_empty_list() {
     completed.assert_async().await;
 }
 
+/// The owner-level path 404s for a project-scoped recipe; the command resolves
+/// it once through the owner's recipe list and then continues.
+#[tokio::test]
+async fn snap_completed_builds_resolves_a_project_scoped_recipe() {
+    let mut server = mockito::Server::new_async().await;
+    let base = server.url();
+    let project_link = format!("{base}/~jdoe/my-project/+snap/my-snap");
+    let owner_level = server
+        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
+        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()))
+        .with_status(404)
+        .with_body("Object: <Person jdoe>, name: 'my-snap'")
+        .create_async()
+        .await;
+    let mut recipe = snap_json(&base, "my-snap", json!("my-snap"), false);
+    recipe["self_link"] = json!(project_link);
+    recipe["web_link"] = json!("https://launchpad.net/~jdoe/my-project/+snap/my-snap");
+    let find = server
+        .mock("GET", "/+snaps")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
+            mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~jdoe")),
+        ]))
+        .with_body(collection(vec![recipe]).to_string())
+        .create_async()
+        .await;
+    let body = completed_page(
+        &base,
+        vec![completed_build_json(
+            &base,
+            21,
+            "amd64",
+            "Successfully built",
+            "Uploaded",
+        )],
+        1,
+        1,
+    );
+    let scoped = server
+        .mock("GET", "/~jdoe/my-project/+snap/my-snap/completed_builds")
+        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()))
+        .with_body(body.to_string())
+        .create_async()
+        .await;
+
+    let client = mock_read_client(&server, false);
+    let result = snap_result(
+        &client,
+        snap(&[
+            "completed-builds",
+            "--owner",
+            "jdoe",
+            "--name",
+            "my-snap",
+            "--limit",
+            "1",
+        ]),
+    )
+    .await
+    .unwrap();
+
+    assert_read(
+        "snap_completed_builds_project_scoped",
+        &result,
+        &body,
+        Some(1),
+        &base,
+    );
+    owner_level.assert_async().await;
+    find.assert_async().await;
+    scoped.assert_async().await;
+}
+
+#[tokio::test]
+async fn snap_show_with_project_skips_resolution() {
+    let mut server = mockito::Server::new_async().await;
+    let base = server.url();
+    let mut body = snap_json(&base, "my-snap", json!("my-snap"), false);
+    body["self_link"] = json!(format!("{base}/~jdoe/my-project/+snap/my-snap"));
+    let owner_level = server
+        .mock("GET", "/~jdoe/+snap/my-snap")
+        .expect(0)
+        .create_async()
+        .await;
+    let find = server.mock("GET", "/+snaps").expect(0).create_async().await;
+    let scoped = server
+        .mock("GET", "/~jdoe/my-project/+snap/my-snap")
+        .with_body(body.to_string())
+        .create_async()
+        .await;
+
+    let client = mock_read_client(&server, false);
+    let result = snap_result(
+        &client,
+        snap(&[
+            "show",
+            "--owner",
+            "jdoe",
+            "--name",
+            "my-snap",
+            "--project",
+            "my-project",
+        ]),
+    )
+    .await
+    .unwrap();
+
+    assert_read("snap_show_project_scoped", &result, &body, None, &base);
+    owner_level.assert_async().await;
+    find.assert_async().await;
+    scoped.assert_async().await;
+}
+
+/// Two projects of one owner may use the same recipe name; the command asks for
+/// `--project` instead of guessing.
+#[tokio::test]
+async fn snap_completed_builds_ambiguous_project_is_a_usage_error() {
+    let mut server = mockito::Server::new_async().await;
+    let base = server.url();
+    let mut first = snap_json(&base, "my-snap", json!("my-snap"), false);
+    first["self_link"] = json!(format!("{base}/~jdoe/one/+snap/my-snap"));
+    first["web_link"] = json!("https://launchpad.net/~jdoe/one/+snap/my-snap");
+    let mut second = snap_json(&base, "my-snap", json!("my-snap"), false);
+    second["self_link"] = json!(format!("{base}/~jdoe/two/+snap/my-snap"));
+    second["web_link"] = json!("https://launchpad.net/~jdoe/two/+snap/my-snap");
+    let owner_level = server
+        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
+        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "30".into()))
+        .with_status(404)
+        .with_body("Object: <Person jdoe>, name: 'my-snap'")
+        .create_async()
+        .await;
+    let find = server
+        .mock("GET", "/+snaps")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
+            mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~jdoe")),
+        ]))
+        .with_body(collection(vec![first, second]).to_string())
+        .create_async()
+        .await;
+
+    let client = mock_read_client(&server, false);
+    let err = snap_result(
+        &client,
+        snap(&["completed-builds", "--owner", "jdoe", "--name", "my-snap"]),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(err.exit_code(), 2, "{err:?}");
+    let rendered: Value =
+        serde_json::from_str(&Output::fixed(OutputMode::Json, false, 100).render_error(&err))
+            .unwrap();
+    assert_eq!(rendered["error"]["kind"], "usage");
+    let message = rendered["error"]["message"].as_str().unwrap();
+    assert!(message.contains("~jdoe/one/+snap/my-snap"), "{message}");
+    assert!(message.contains("~jdoe/two/+snap/my-snap"), "{message}");
+    assert!(message.contains("--project"), "{message}");
+    owner_level.assert_async().await;
+    find.assert_async().await;
+}
+
 #[tokio::test]
 async fn snap_show_last_build_prints_recipe_and_completed_page() {
     let mut server = mockito::Server::new_async().await;

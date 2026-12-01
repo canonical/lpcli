@@ -289,7 +289,14 @@ retry only the parts that failed.
 | List pending builds | `lpcli snap builds --owner my-username --name my-snap` |
 | When did a recipe last build, and did it succeed? | `lpcli snap completed-builds --owner my-username --name my-snap` |
 | Check whether a recipe is still building (recent history) | `lpcli snap completed-builds --owner my-username --name my-snap --limit 5` |
+| Read a project-scoped recipe | `lpcli snap show --owner my-team --name my-snap --project my-project` |
 | Request builds | `lpcli snap request-builds --owner my-username --name my-snap` |
+
+A recipe that belongs to a project lives at `~owner/project/+snap/name`; every
+snap command above accepts `--project` for those. It is only needed to choose
+between projects: when the owner-level path does not exist, lpcli resolves the
+project from the owner's recipe list automatically, so plain `--owner`/`--name`
+works for a project-scoped recipe too.
 
 `snap completed-builds` prints Launchpad's result page unchanged, newest
 `datebuilt` first, `--limit` default 30. Read `entries[].datebuilt` (an RFC 3339

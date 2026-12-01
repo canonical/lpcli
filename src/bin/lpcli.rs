@@ -2355,6 +2355,9 @@ enum SnapCommand {
         /// Snap recipe name.
         #[arg(short, long)]
         name: String,
+        /// Project the recipe belongs to (for project-scoped recipes).
+        #[arg(long)]
+        project: Option<String>,
         /// Also report the most recent completed build (one extra request).
         #[arg(long)]
         last_build: bool,
@@ -2373,6 +2376,9 @@ enum SnapCommand {
         /// Snap recipe name.
         #[arg(short, long)]
         name: String,
+        /// Project the recipe belongs to (for project-scoped recipes).
+        #[arg(long)]
+        project: Option<String>,
     },
     /// List recent completed builds for a snap recipe.
     ///
@@ -2385,6 +2391,9 @@ enum SnapCommand {
         /// Snap recipe name.
         #[arg(short, long)]
         name: String,
+        /// Project the recipe belongs to (for project-scoped recipes).
+        #[arg(long)]
+        project: Option<String>,
         /// Maximum number of recent completed builds to return (default: 30).
         #[arg(short, long, default_value = "30", value_parser = parse_positive_u32_limit)]
         limit: u32,
@@ -2397,6 +2406,9 @@ enum SnapCommand {
         /// Snap recipe name.
         #[arg(short, long)]
         name: String,
+        /// Project the recipe belongs to (for project-scoped recipes).
+        #[arg(long)]
+        project: Option<String>,
         /// Pocket (default: "Release").
         #[arg(short, long, default_value = "Release", value_parser = parse_pocket)]
         pocket: Pocket,

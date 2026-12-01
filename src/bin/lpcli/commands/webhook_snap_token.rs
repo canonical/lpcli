@@ -303,14 +303,20 @@ pub(crate) async fn snap_result(
         SnapCommand::Show {
             owner,
             name,
+            project,
             last_build,
         } => {
-            let snap = snaps::get_snap_raw(client, &owner, &name).await?;
+            let snap = snaps::SnapRef {
+                owner: &owner,
+                project: project.as_deref(),
+                name: &name,
+            };
+            let recipe = snaps::get_snap_raw(client, &snap).await?;
             if last_build {
-                let builds = snaps::get_snap_completed_builds_raw(client, &owner, &name, 1).await?;
-                snap_with_last_build_report(&snap, &builds, &name)
+                let builds = snaps::get_snap_completed_builds_raw(client, &snap, 1).await?;
+                snap_with_last_build_report(&recipe, &builds, &name)
             } else {
-                snap_report(&snap, &name)
+                snap_report(&recipe, &name)
             }
         }
 
@@ -318,25 +324,51 @@ pub(crate) async fn snap_result(
             snaps_report(&snaps::find_snaps_by_owner_raw(client, &owner).await?)
         }
 
-        SnapCommand::Builds { owner, name } => {
-            snap_builds_report(&snaps::get_snap_pending_builds_raw(client, &owner, &name).await?)
+        SnapCommand::Builds {
+            owner,
+            name,
+            project,
+        } => {
+            let snap = snaps::SnapRef {
+                owner: &owner,
+                project: project.as_deref(),
+                name: &name,
+            };
+            snap_builds_report(&snaps::get_snap_pending_builds_raw(client, &snap).await?)
         }
 
-        SnapCommand::CompletedBuilds { owner, name, limit } => snap_completed_builds_report(
-            &snaps::get_snap_completed_builds_raw(client, &owner, &name, limit).await?,
-        ),
+        SnapCommand::CompletedBuilds {
+            owner,
+            name,
+            project,
+            limit,
+        } => {
+            let snap = snaps::SnapRef {
+                owner: &owner,
+                project: project.as_deref(),
+                name: &name,
+            };
+            snap_completed_builds_report(
+                &snaps::get_snap_completed_builds_raw(client, &snap, limit).await?,
+            )
+        }
 
         SnapCommand::RequestBuilds {
             owner,
             name,
+            project,
             pocket,
             distro,
         } => {
+            let snap = snaps::SnapRef {
+                owner: &owner,
+                project: project.as_deref(),
+                name: &name,
+            };
             let archive_url = client.url(&format!("/{distro}/+archive/primary"));
             let request = snaps::request_snap_builds_raw(
                 client,
-                &owner,
-                &name,
+                &snap,
                 &archive_url,
                 pocket_launchpad_name(pocket),
             )
