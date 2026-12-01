@@ -70,7 +70,8 @@ pub struct SnapBuild {
     /// When the build started running.
     pub date_started: Option<Timestamp>,
     /// When the build finished, for completed builds.
-    pub datebuilt: Option<Timestamp>,
+    #[serde(rename = "datebuilt")]
+    pub date_built: Option<Timestamp>,
     /// Architecture the build targets, e.g. `"amd64"`.
     pub arch_tag: Option<String>,
     /// Build farm queue score.
@@ -330,7 +331,7 @@ mod tests {
         assert_eq!(build.arch_tag.as_deref(), Some("amd64"));
         assert_eq!(build.buildstate.as_deref(), Some("Successfully built"));
         assert_eq!(
-            build.datebuilt.map(|ts| ts.to_string()),
+            build.date_built.map(|ts| ts.to_string()),
             Some("2024-03-06T16:44:25.170667Z".to_string())
         );
     }

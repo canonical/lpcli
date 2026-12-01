@@ -412,8 +412,8 @@ fn last_build_field(builds: &Raw<Collection<snaps::SnapBuild>>) -> Option<Block>
         details.push(format!("upload {status}"));
     }
     let built = build
-        .datebuilt
-        .map(|datebuilt| format_timestamp_str(&datebuilt.to_string()))
+        .date_built
+        .map(|date_built| format_timestamp_str(&date_built.to_string()))
         .unwrap_or_else(|| "unknown".to_string());
     let text = if details.is_empty() {
         built
@@ -490,7 +490,7 @@ fn snap_completed_builds_report(builds: &Raw<Collection<snaps::SnapBuild>>) -> C
         .iter()
         .map(|build| {
             vec![
-                build.datebuilt.map(|datebuilt| datebuilt.to_string()),
+                build.date_built.map(|date_built| date_built.to_string()),
                 build.arch_tag.clone(),
                 build.buildstate.clone(),
                 build.store_upload_status.clone(),
