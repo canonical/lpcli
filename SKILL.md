@@ -284,12 +284,21 @@ retry only the parts that failed.
 | Action | Command |
 |--------|---------|
 | Show a snap recipe | `lpcli snap show --owner my-username --name my-snap` |
-| Show a recipe with its last build | `lpcli snap show --owner my-username --name my-snap --last-build` |
+| Show a recipe with its last completed build | `lpcli snap show --owner my-username --name my-snap --last-build` |
 | Find snap recipes | `lpcli snap find --owner my-username` |
 | List pending builds | `lpcli snap builds --owner my-username --name my-snap` |
 | When did a recipe last build, and did it succeed? | `lpcli snap completed-builds --owner my-username --name my-snap` |
 | Check whether a recipe is still building (recent history) | `lpcli snap completed-builds --owner my-username --name my-snap --limit 5` |
 | Request builds | `lpcli snap request-builds --owner my-username --name my-snap` |
+
+`snap completed-builds` prints Launchpad's result page unchanged, newest
+`datebuilt` first, `--limit` default 30. Read `entries[].datebuilt` (an RFC 3339
+timestamp for when the build finished), `entries[].buildstate` (`Successfully
+built`, `Failed to build`, ...), `entries[].store_upload_status` (`Uploaded`,
+...) and `entries[].arch_tag`. A recipe that never built returns an empty
+`entries` list, not an error. `snap show --last-build` prints exactly two
+members: the recipe under `snap`, and the same page (one entry) under
+`completed_builds`.
 
 ### Package Upload Queues
 

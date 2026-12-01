@@ -785,6 +785,41 @@ async fn snap_completed_builds_prints_launchpad_page() {
 }
 
 #[tokio::test]
+async fn snap_completed_builds_without_history_prints_empty_list() {
+    let mut server = mockito::Server::new_async().await;
+    let base = server.url();
+    // Launchpad answers 200 with an empty collection, not a 404.
+    let body = json!({
+        "entries": [],
+        "resource_type_link": format!("{base}/#snap_build-page-resource"),
+        "start": 0,
+        "total_size": 0,
+    });
+    let completed = server
+        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
+        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "30".into()))
+        .with_body(body.to_string())
+        .create_async()
+        .await;
+
+    let client = mock_read_client(&server, false);
+    let result = snap_result(
+        &client,
+        snap(&["completed-builds", "--owner", "jdoe", "--name", "my-snap"]),
+    )
+    .await
+    .unwrap();
+    assert_read(
+        "snap_completed_builds_empty",
+        &result,
+        &body,
+        Some(0),
+        &base,
+    );
+    completed.assert_async().await;
+}
+
+#[tokio::test]
 async fn snap_show_last_build_prints_recipe_and_completed_page() {
     let mut server = mockito::Server::new_async().await;
     let base = server.url();
