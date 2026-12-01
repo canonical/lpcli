@@ -90,6 +90,19 @@ const PUBLIC_TEXT_TIMEOUT: Duration = Duration::from_secs(120);
 // Not-found classification
 // ---------------------------------------------------------------------------
 
+/// Message for a Launchpad 404 that is a genuinely absent object.
+///
+/// Download and public-text handlers use this text too, and
+/// `src/bin/lpcli/commands/builds.rs` matches `"does not exist on Launchpad"`
+/// to add its private-PPA hint; change all of them together.
+const NOT_FOUND_MESSAGE: &str = "The requested resource does not exist on Launchpad.";
+
+/// Maximum bytes read from a 404 response body for classification.
+///
+/// Launchpad's 404 bodies are a single short line. The cap only guards
+/// against a proxy or misconfiguration returning something much larger.
+const NOT_FOUND_BODY_LIMIT: usize = 4 * 1024;
+
 /// How a Launchpad 404 response body describes the failed lookup.
 #[derive(Debug, PartialEq, Eq)]
 enum NotFoundBody<'a> {
@@ -133,14 +146,23 @@ fn classify_not_found_body(body: &str) -> NotFoundBody<'_> {
     else {
         return NotFoundBody::Generic;
     };
-    let object = object.split(" object at 0x").next().unwrap_or(object);
+    let object = object
+        .split_once(" object at 0x")
+        .map_or(object, |(head, _)| head);
     // Application objects answer for whole top-level namespaces (`bugs`,
     // `people`, ...), so their 404 means the looked-up object is absent, not
     // that a web-UI route was mistaken for an API one.
     if name.is_empty() || object.contains("Application") {
         return NotFoundBody::Generic;
     }
-    let object = object.rsplit_once('.').map_or(object, |(_, short)| short);
+    // Shorten Python model paths (`lp.registry.model.product.ProductSet`) to
+    // their class name, but leave human descriptions with spaces intact: a
+    // person's name may itself contain a dot.
+    let object = if object.contains(' ') {
+        object
+    } else {
+        object.rsplit_once('.').map_or(object, |(_, short)| short)
+    };
     NotFoundBody::MissingPart { object, name }
 }
 
@@ -174,13 +196,52 @@ fn not_found_message(api_url: &url::Url, body: &str) -> String {
             }
             message
         }
-        NotFoundBody::MissingPart { object, name } => format!(
-            "'{api_url}' is not a REST API resource: the Launchpad API object \
-             <{object}> has no '{name}' part. This path looks like a web-UI URL \
-             rather than an API resource."
-        ),
-        NotFoundBody::Generic => "The requested resource does not exist on Launchpad.".to_string(),
+        NotFoundBody::MissingPart { object, name } => {
+            let mut message = format!(
+                "'{api_url}' does not exist on the Launchpad API: the object \
+                 <{object}> has no '{name}' part."
+            );
+            // A `+`-prefixed part is the shape of a web-UI view. A plain part
+            // is usually a misspelt object name, where "web-UI URL" would
+            // wrongly suggest giving up instead of correcting the name.
+            if name.starts_with('+') {
+                message.push_str(" This path looks like a web-UI URL rather than an API resource.");
+            }
+            message
+        }
+        NotFoundBody::Generic => NOT_FOUND_MESSAGE.to_string(),
     }
+}
+
+/// Read at most [`NOT_FOUND_BODY_LIMIT`] bytes of a response body.
+///
+/// Used for 404 bodies, which are short; the cap keeps an unexpectedly large
+/// body from being buffered. Invalid UTF-8 is replaced lossily, as the caller
+/// only looks for ASCII markers.
+async fn read_error_body(resp: &mut reqwest::Response) -> String {
+    let mut body = Vec::new();
+    while body.len() < NOT_FOUND_BODY_LIMIT {
+        let Ok(Some(chunk)) = resp.chunk().await else {
+            break;
+        };
+        if chunk.is_empty() {
+            break;
+        }
+        let take = (NOT_FOUND_BODY_LIMIT - body.len()).min(chunk.len());
+        body.extend_from_slice(&chunk[..take]);
+    }
+    String::from_utf8_lossy(&body).into_owned()
+}
+
+/// Build the error for an HTTP 404.
+///
+/// The response body is read (no extra request) to tell a Launchpad web-UI
+/// page or an unsupported sub-path apart from a genuinely absent API object;
+/// see [`not_found_message`].
+async fn not_found_error(mut resp: reqwest::Response) -> LpError {
+    let url = resp.url().clone();
+    let body = read_error_body(&mut resp).await;
+    LpError::NotFound(not_found_message(&url, &body))
 }
 
 // Private response metadata; never infer a rejected generation from the
@@ -879,17 +940,6 @@ impl LaunchpadClient {
     // Response handling
     // -----------------------------------------------------------------------
 
-    /// Build the error for an HTTP 404.
-    ///
-    /// The response body is read (no extra request) to tell a Launchpad
-    /// web-UI page or an unsupported sub-path apart from a genuinely absent
-    /// API object; see [`not_found_message`].
-    async fn not_found_error(&self, resp: reqwest::Response) -> LpError {
-        let url = resp.url().clone();
-        let body = resp.text().await.unwrap_or_default();
-        LpError::NotFound(not_found_message(&url, &body))
-    }
-
     pub(crate) async fn handle_response<T: DeserializeOwned>(
         &self,
         mut resp: reqwest::Response,
@@ -923,7 +973,7 @@ impl LaunchpadClient {
             });
         }
         if status == StatusCode::NOT_FOUND {
-            return Err(self.not_found_error(resp).await);
+            return Err(not_found_error(resp).await);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
             let retry_after = retry_after_seconds(resp.headers(), SystemTime::now());
@@ -984,7 +1034,7 @@ impl LaunchpadClient {
             });
         }
         if status == StatusCode::NOT_FOUND {
-            return Err(self.not_found_error(resp).await);
+            return Err(not_found_error(resp).await);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
             let retry_after = retry_after_seconds(resp.headers(), SystemTime::now());
@@ -1058,7 +1108,7 @@ impl LaunchpadClient {
             });
         }
         if status == StatusCode::NOT_FOUND {
-            return Err(self.not_found_error(resp).await);
+            return Err(not_found_error(resp).await);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
             let retry_after = retry_after_seconds(resp.headers(), SystemTime::now());
@@ -1245,9 +1295,7 @@ impl LaunchpadClient {
 
         let status = resp.status();
         if status == StatusCode::NOT_FOUND {
-            return Err(LpError::NotFound(
-                "The requested resource does not exist on Launchpad.".to_string(),
-            ));
+            return Err(LpError::NotFound(NOT_FOUND_MESSAGE.to_string()));
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
             let retry_after = retry_after_seconds(resp.headers(), SystemTime::now());
@@ -1322,9 +1370,7 @@ impl LaunchpadClient {
         let resp = self.send_with_retry(req).await?;
         let status = resp.status();
         if status == StatusCode::NOT_FOUND {
-            return Err(LpError::NotFound(
-                "The requested resource does not exist on Launchpad.".to_string(),
-            ));
+            return Err(LpError::NotFound(NOT_FOUND_MESSAGE.to_string()));
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
             let retry_after = retry_after_seconds(resp.headers(), SystemTime::now());
@@ -3326,6 +3372,51 @@ mod tests {
                 name: "+git",
             }
         );
+        assert_eq!(
+            classify_not_found_body(
+                "Object: <Distribution 'Ubuntu' (ubuntu)>, name: 'no-such-part'"
+            ),
+            NotFoundBody::MissingPart {
+                object: "Distribution 'Ubuntu' (ubuntu)",
+                name: "no-such-part",
+            }
+        );
+        assert_eq!(
+            classify_not_found_body("Object: <Product object at 0x1>, name: 'no-such-part'"),
+            NotFoundBody::MissingPart {
+                object: "Product",
+                name: "no-such-part",
+            }
+        );
+        // A dotted name with a space is a human description, not a model path.
+        assert_eq!(
+            classify_not_found_body("Object: <Person jane.doe (Jane Doe)>, name: 'x'"),
+            NotFoundBody::MissingPart {
+                object: "Person jane.doe (Jane Doe)",
+                name: "x",
+            }
+        );
+        // An empty name is never a useful "missing part".
+        assert_eq!(
+            classify_not_found_body("Object: <Person desktop-snappers>, name: ''"),
+            NotFoundBody::Generic
+        );
+    }
+
+    #[test]
+    fn web_ui_url_maps_only_real_api_urls() {
+        let api =
+            url::Url::parse("https://api.launchpad.net/devel/~x/+git?ws.op=foo#frag").unwrap();
+        assert_eq!(
+            web_ui_url(&api).as_deref(),
+            Some("https://launchpad.net/~x/+git")
+        );
+        let http = url::Url::parse("http://api.launchpad.net/devel/~x").unwrap();
+        assert_eq!(web_ui_url(&http), None);
+        let not_devel = url::Url::parse("https://api.launchpad.net/other/~x").unwrap();
+        assert_eq!(web_ui_url(&not_devel), None);
+        let test_server = url::Url::parse("http://127.0.0.1:9000/devel/~x").unwrap();
+        assert_eq!(web_ui_url(&test_server), None);
     }
 
     #[test]
@@ -3357,6 +3448,14 @@ mod tests {
         );
         assert!(message.contains("has no 'foo' part"), "{message}");
         assert!(message.contains("<Person desktop-snappers"), "{message}");
+        // A plain (non-`+`) part is usually a misspelt name, not a web view.
+        assert!(!message.contains("web-UI"), "{message}");
+
+        let message = not_found_message(
+            &api_url,
+            "Object: <lp.registry.model.product.ProductSet object at 0x1>, name: '+git'",
+        );
+        assert!(message.contains("web-UI URL"), "{message}");
     }
 
     #[tokio::test]
@@ -3408,5 +3507,80 @@ mod tests {
 
         web_mock.assert_async().await;
         missing_mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn all_api_response_handlers_classify_404_bodies() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/devel/~x/+karma")
+            .with_status(404)
+            .with_body(
+                "Object: <zope.browserpage.metaconfigure.PersonView object at 0x1>, name: ''",
+            )
+            .expect(2)
+            .create_async()
+            .await;
+        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let http = reqwest::Client::new();
+        let url = format!("{}/devel/~x/+karma", server.url());
+
+        let resp = http.get(&url).send().await.unwrap();
+        let err = client.handle_response_ok(resp).await.unwrap_err();
+        assert!(
+            matches!(&err, LpError::NotFound(message) if message.contains("web-UI page")),
+            "{err:?}"
+        );
+
+        let resp = http.get(&url).send().await.unwrap();
+        let err = client.handle_created_location(resp).await.unwrap_err();
+        assert!(
+            matches!(&err, LpError::NotFound(message) if message.contains("web-UI page")),
+            "{err:?}"
+        );
+
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn not_found_body_read_is_capped() {
+        let mut server = mockito::Server::new_async().await;
+        let marker = "Object: <zope.browserpage.simpleviewclass.SimpleViewClass from \
+                      /srv/launchpad/payloads/abc/lib/lp/code/templates/gitlisting.pt \
+                      object at 0x1>, name: ''";
+        let early_mock = server
+            .mock("GET", "/devel/early")
+            .with_status(404)
+            .with_body(format!("{marker}{}", "x".repeat(NOT_FOUND_BODY_LIMIT)))
+            .create_async()
+            .await;
+        let late_mock = server
+            .mock("GET", "/devel/late")
+            .with_status(404)
+            .with_body(format!("{}{marker}", "x".repeat(NOT_FOUND_BODY_LIMIT)))
+            .create_async()
+            .await;
+        let client = LaunchpadClient::new(None).with_base_url(server.url());
+
+        let err = client
+            .get::<serde_json::Value>("/devel/early")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, LpError::NotFound(message) if message.contains("web-UI page")),
+            "{err:?}"
+        );
+
+        let err = client
+            .get::<serde_json::Value>("/devel/late")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, LpError::NotFound(message) if message == NOT_FOUND_MESSAGE),
+            "{err:?}"
+        );
+
+        early_mock.assert_async().await;
+        late_mock.assert_async().await;
     }
 }
