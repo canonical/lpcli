@@ -296,16 +296,24 @@ A recipe that belongs to a project lives at `~owner/project/+snap/name`; every
 snap command above accepts `--project` for those. It is only needed to choose
 between projects: when the owner-level path does not exist, lpcli resolves the
 project from the owner's recipe list automatically, so plain `--owner`/`--name`
-works for a project-scoped recipe too.
+works for a project-scoped recipe too. If two projects of one owner use the same
+recipe name, the command fails with exit code 2 and lists the candidate web
+links instead of guessing; rerun with `--project`.
+
+To learn a recipe's project name, `lpcli --format json snap find --owner my-team`
+and read the entry's `self_link` (or `web_link`): the segment between `~owner`
+and `+snap` is the project. `snap find`'s table output does not show it.
 
 `snap completed-builds` prints Launchpad's result page unchanged, newest
 `datebuilt` first, `--limit` default 30. Read `entries[].datebuilt` (an RFC 3339
 timestamp for when the build finished), `entries[].buildstate` (`Successfully
 built`, `Failed to build`, ...), `entries[].store_upload_status` (`Uploaded`,
-...) and `entries[].arch_tag`. A recipe that never built returns an empty
-`entries` list, not an error. `snap show --last-build` prints exactly two
-members: the recipe under `snap`, and the same page (one entry) under
-`completed_builds`.
+...), `entries[].arch_tag`. Entries are per architecture: one push produces one
+entry per target, so `entries[0]` speaks only for that arch — read a few
+(`--limit 5`) before concluding a recipe stopped building. A recipe that never
+built returns an empty `entries` list, not an error. `snap show --last-build`
+prints exactly two members: the recipe under `snap`, and the same page (one
+entry) under `completed_builds`.
 
 ### Package Upload Queues
 
