@@ -20,6 +20,9 @@ const MODES: [OutputMode; 4] = [
 
 const LP: &str = "https://api.launchpad.net/devel";
 const TIMESTAMP: &str = "2026-01-02T03:04:05.678901+00:00";
+/// A completed build's `datebuilt`, deliberately not a `date_*` key so the
+/// snapshot keeps the value that `--limit` is meant to show.
+const BUILT: &str = "2024-05-10T10:26:11.136801+00:00";
 const TOKEN_SECRET: &str = "tok-0123456789abcdef";
 
 // ---------------------------------------------------------------------------
@@ -242,6 +245,48 @@ fn snap_build_json(base: &str, id: u32, arch: &str, score: i64) -> Value {
         "title": format!("{arch} build of my-snap snap package in ubuntu noble-updates"),
         "upload_log_url": null,
         "web_link": format!("https://launchpad.net/~jdoe/+snap/my-snap/+build/{id}"),
+    })
+}
+
+fn completed_build_json(
+    base: &str,
+    id: u32,
+    arch: &str,
+    buildstate: &str,
+    upload_status: &str,
+) -> Value {
+    json!({
+        "arch_tag": arch,
+        "build_log_url": null,
+        "buildstate": buildstate,
+        "date_started": BUILT,
+        "datebuilt": BUILT,
+        "distro_arch_series_link": format!("{base}/ubuntu/jammy/{arch}"),
+        "http_etag": "\"etag-build\"",
+        "pocket": "Updates",
+        "requester_link": format!("{base}/~jdoe"),
+        "resource_type_link": format!("{base}/#snap_build"),
+        "revision_id": null,
+        "score": null,
+        "self_link": format!("{base}/~jdoe/+snap/my-snap/+build/{id}"),
+        "store_upload_status": upload_status,
+        "title": format!("{arch} build of my-snap snap package in ubuntu jammy-updates"),
+        "upload_log_url": null,
+        "web_link": format!("https://launchpad.net/~jdoe/+snap/my-snap/+build/{id}"),
+    })
+}
+
+/// A Launchpad collection page, which (unlike [`collection`]) carries a
+/// `resource_type_link` and a continuation link.
+fn completed_page(base: &str, entries: Vec<Value>, next_start: u32, total: u64) -> Value {
+    json!({
+        "entries": entries,
+        "next_collection_link": format!(
+            "{base}/~jdoe/+snap/my-snap/completed_builds?ws.size=2&memo=2&ws.start={next_start}"
+        ),
+        "resource_type_link": format!("{base}/#snap_build-page-resource"),
+        "start": 0,
+        "total_size": total,
     })
 }
 
@@ -698,6 +743,109 @@ async fn snap_builds_prints_launchpad_collection() {
     .unwrap();
     assert_read("snap_builds", &result, &body, Some(2), &server.url());
     builds.assert_async().await;
+}
+
+#[tokio::test]
+async fn snap_completed_builds_prints_launchpad_page() {
+    let mut server = mockito::Server::new_async().await;
+    let base = server.url();
+    let body = completed_page(
+        &base,
+        vec![
+            completed_build_json(&base, 21, "amd64", "Successfully built", "Uploaded"),
+            completed_build_json(&base, 22, "arm64", "Failed to build", "Unscheduled"),
+        ],
+        2,
+        40,
+    );
+    let completed = server
+        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
+        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "2".into()))
+        .with_body(body.to_string())
+        .create_async()
+        .await;
+
+    let client = mock_read_client(&server, false);
+    let result = snap_result(
+        &client,
+        snap(&[
+            "completed-builds",
+            "--owner",
+            "jdoe",
+            "--name",
+            "my-snap",
+            "--limit",
+            "2",
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_read("snap_completed_builds", &result, &body, Some(2), &base);
+    completed.assert_async().await;
+}
+
+#[tokio::test]
+async fn snap_show_last_build_prints_recipe_and_completed_page() {
+    let mut server = mockito::Server::new_async().await;
+    let base = server.url();
+    let snap_body = snap_json(&base, "my-snap", json!("my-snap"), false);
+    let page = completed_page(
+        &base,
+        vec![completed_build_json(
+            &base,
+            21,
+            "amd64",
+            "Successfully built",
+            "Uploaded",
+        )],
+        1,
+        40,
+    );
+    let show = server
+        .mock("GET", "/~jdoe/+snap/my-snap")
+        .with_body(snap_body.to_string())
+        .expect(2)
+        .create_async()
+        .await;
+    let completed = server
+        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
+        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()))
+        .with_body(page.to_string())
+        .expect(1)
+        .create_async()
+        .await;
+
+    let client = mock_read_client(&server, false);
+
+    // Without the flag the recipe is read once and no build page is fetched.
+    let plain = snap_result(
+        &client,
+        snap(&["show", "--owner", "jdoe", "--name", "my-snap"]),
+    )
+    .await
+    .unwrap();
+    let CommandResult::Read(report) = &plain else {
+        panic!("snap show must be a read");
+    };
+    assert_eq!(report.json, snap_body);
+
+    let result = snap_result(
+        &client,
+        snap(&[
+            "show",
+            "--owner",
+            "jdoe",
+            "--name",
+            "my-snap",
+            "--last-build",
+        ]),
+    )
+    .await
+    .unwrap();
+    let expected = json!({"snap": snap_body, "completed_builds": page});
+    assert_read("snap_show_last_build", &result, &expected, None, &base);
+    show.assert_async().await;
+    completed.assert_async().await;
 }
 
 // ---------------------------------------------------------------------------

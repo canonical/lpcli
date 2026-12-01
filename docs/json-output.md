@@ -75,6 +75,7 @@ are placed under `lpcli` and are never added to Launchpad entries.
 | `bug watches` | `bug_watches`, `bug_tasks`, `lpcli.linked_bug_tasks` |
 | `bug link-remote` | `bug_task`, `bug_watch` |
 | `git comments` | `all_comments`, `inline_comments`, `lpcli.inline_comment_locations` |
+| `snap show --last-build` | `snap`, `completed_builds` (a one-entry page) |
 | `queue info` | `package_upload`, `binary_properties`, `logs` (rejected uploads only), `lpcli.archive`, `lpcli.series` |
 | `queue download` | `package_upload`, `source_file_urls` or `binary_file_urls`, `lpcli` (archive, series, output directory, per-file `downloads`, `downloaded`, `failed`) |
 | `package download` | `source_package_publishing_history`, `lpcli` (`source_file_urls`, output directory, per-file `downloads`, `downloaded`, `failed`) |

@@ -902,6 +902,12 @@ lpcli snap find --owner my-username
 # List pending builds for a snap recipe
 lpcli snap builds --owner my-username --name my-snap
 
+# Show when a recipe last built and whether it succeeded (most recent first)
+lpcli snap completed-builds --owner my-username --name my-snap --limit 5
+
+# Show a recipe together with its last completed build
+lpcli snap show --owner my-username --name my-snap --last-build
+
 # Request new builds for a snap recipe
 lpcli snap request-builds --owner my-username --name my-snap
 ```

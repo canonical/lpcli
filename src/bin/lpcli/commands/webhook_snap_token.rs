@@ -300,8 +300,18 @@ pub(crate) async fn snap_result(
     cmd: SnapCommand,
 ) -> lpcli::error::Result<CommandResult> {
     Ok(match cmd {
-        SnapCommand::Show { owner, name } => {
-            snap_report(&snaps::get_snap_raw(client, &owner, &name).await?, &name)
+        SnapCommand::Show {
+            owner,
+            name,
+            last_build,
+        } => {
+            let snap = snaps::get_snap_raw(client, &owner, &name).await?;
+            if last_build {
+                let builds = snaps::get_snap_completed_builds_raw(client, &owner, &name, 1).await?;
+                snap_with_last_build_report(&snap, &builds, &name)
+            } else {
+                snap_report(&snap, &name)
+            }
         }
 
         SnapCommand::Find { owner } => {
@@ -311,6 +321,10 @@ pub(crate) async fn snap_result(
         SnapCommand::Builds { owner, name } => {
             snap_builds_report(&snaps::get_snap_pending_builds_raw(client, &owner, &name).await?)
         }
+
+        SnapCommand::CompletedBuilds { owner, name, limit } => snap_completed_builds_report(
+            &snaps::get_snap_completed_builds_raw(client, &owner, &name, limit).await?,
+        ),
 
         SnapCommand::RequestBuilds {
             owner,
@@ -333,7 +347,14 @@ pub(crate) async fn snap_result(
 }
 
 fn snap_report(snap: &Raw<snaps::Snap>, requested_name: &str) -> CommandResult {
-    let value = &snap.value;
+    CommandResult::Read(Report {
+        blocks: snap_blocks(&snap.value, requested_name),
+        ..Report::json(snap.raw.clone())
+    })
+}
+
+/// The recipe fields shared by `snap show` with and without `--last-build`.
+fn snap_blocks(value: &snaps::Snap, requested_name: &str) -> Vec<Block> {
     let mut blocks = vec![Block::Heading(
         value.name.as_deref().unwrap_or(requested_name).into(),
     )];
@@ -356,10 +377,50 @@ fn snap_report(snap: &Raw<snaps::Snap>, requested_name: &str) -> CommandResult {
             .into_iter()
             .filter_map(|(label, value)| value.map(|value| Block::Field(label, value))),
     );
+    blocks
+}
+
+/// `snap show --last-build`: the recipe plus the most recent completed build,
+/// so one command answers "when did this recipe last build, and did it work?".
+fn snap_with_last_build_report(
+    snap: &Raw<snaps::Snap>,
+    builds: &Raw<Collection<snaps::SnapBuild>>,
+    requested_name: &str,
+) -> CommandResult {
+    let mut blocks = snap_blocks(&snap.value, requested_name);
+    if let Some(field) = last_build_field(builds) {
+        blocks.push(field);
+    }
     CommandResult::Read(Report {
         blocks,
-        ..Report::json(snap.raw.clone())
+        ..Report::json(serde_json::json!({
+            "snap": snap.raw.clone(),
+            "completed_builds": builds.raw.clone(),
+        }))
     })
+}
+
+/// A one-line summary of the newest completed build, e.g.
+/// `2024-03-06 16:44 (Successfully built, upload Uploaded)`.
+fn last_build_field(builds: &Raw<Collection<snaps::SnapBuild>>) -> Option<Block> {
+    let build = builds.value.entries.first()?;
+    let mut details = Vec::new();
+    if let Some(state) = &build.buildstate {
+        details.push(state.clone());
+    }
+    if let Some(status) = &build.store_upload_status {
+        details.push(format!("upload {status}"));
+    }
+    let built = build
+        .datebuilt
+        .map(|datebuilt| format_timestamp_str(&datebuilt.to_string()))
+        .unwrap_or_else(|| "unknown".to_string());
+    let text = if details.is_empty() {
+        built
+    } else {
+        format!("{built} ({})", details.join(", "))
+    };
+    Some(Block::Field("Last build", text))
 }
 
 fn snaps_report(snaps: &Raw<Vec<snaps::Snap>>) -> CommandResult {
@@ -416,6 +477,45 @@ fn snap_builds_report(builds: &Raw<Vec<snaps::SnapBuild>>) -> CommandResult {
             column("Pocket", "pocket"),
             column("Score", "score"),
             column("Upload Status", "store_upload_status"),
+        ],
+        rows,
+        &builds.raw,
+    )
+}
+
+fn snap_completed_builds_report(builds: &Raw<Collection<snaps::SnapBuild>>) -> CommandResult {
+    let rows = builds
+        .value
+        .entries
+        .iter()
+        .map(|build| {
+            vec![
+                build.datebuilt.map(|datebuilt| datebuilt.to_string()),
+                build.arch_tag.clone(),
+                build.buildstate.clone(),
+                build.store_upload_status.clone(),
+                build.title.clone(),
+            ]
+        })
+        .collect();
+    let hint = builds
+        .value
+        .next_collection_link
+        .as_ref()
+        .map(|_| "More builds match; raise --limit to see them.");
+    list_report(
+        Noun {
+            singular: "completed build",
+            plural: "completed builds",
+        },
+        "No completed builds found.",
+        hint,
+        vec![
+            Column::datetime("Date built", "datebuilt"),
+            column("Arch", "arch_tag"),
+            column("State", "buildstate"),
+            column("Upload status", "store_upload_status"),
+            column("Title", "title"),
         ],
         rows,
         &builds.raw,
@@ -576,7 +676,11 @@ pub(crate) fn webhook_snap_token_supports_tsv(command: &Command) -> bool {
     matches!(
         command,
         Command::Webhook(WebhookCommand::List { .. } | WebhookCommand::Deliveries { .. })
-            | Command::Snap(SnapCommand::Find { .. } | SnapCommand::Builds { .. })
+            | Command::Snap(
+                SnapCommand::Find { .. }
+                    | SnapCommand::Builds { .. }
+                    | SnapCommand::CompletedBuilds { .. }
+            )
             | Command::AccessToken(
                 AccessTokenCommand::List { .. } | AccessTokenCommand::ListGit { .. }
             )

@@ -284,8 +284,11 @@ retry only the parts that failed.
 | Action | Command |
 |--------|---------|
 | Show a snap recipe | `lpcli snap show --owner my-username --name my-snap` |
+| Show a recipe with its last build | `lpcli snap show --owner my-username --name my-snap --last-build` |
 | Find snap recipes | `lpcli snap find --owner my-username` |
-| List builds | `lpcli snap builds --owner my-username --name my-snap` |
+| List pending builds | `lpcli snap builds --owner my-username --name my-snap` |
+| When did a recipe last build, and did it succeed? | `lpcli snap completed-builds --owner my-username --name my-snap` |
+| Check whether a recipe is still building (recent history) | `lpcli snap completed-builds --owner my-username --name my-snap --limit 5` |
 | Request builds | `lpcli snap request-builds --owner my-username --name my-snap` |
 
 ### Package Upload Queues

@@ -37,7 +37,7 @@ use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use display::Display;
 use output::{
     Block, ColorChoice, Column, CommentAttachment, CommentDate, CommentEntry, Level, Noun, Output,
-    OutputMode, ProgressChoice, Records, Report, Span, TimestampPrecision,
+    OutputMode, ProgressChoice, Records, Report, Span, TimestampPrecision, format_timestamp_str,
 };
 use ubuntu_info_rust::{Architecture, Pocket, SeriesInfo};
 
@@ -2355,6 +2355,9 @@ enum SnapCommand {
         /// Snap recipe name.
         #[arg(short, long)]
         name: String,
+        /// Also report the most recent completed build (one extra request).
+        #[arg(long)]
+        last_build: bool,
     },
     /// Find snap recipes owned by a person.
     Find {
@@ -2370,6 +2373,21 @@ enum SnapCommand {
         /// Snap recipe name.
         #[arg(short, long)]
         name: String,
+    },
+    /// List recent completed builds for a snap recipe.
+    ///
+    /// Shows when the recipe last built and whether the builds succeeded, so
+    /// a recipe that no longer builds is distinguishable from a live one.
+    CompletedBuilds {
+        /// Owner Launchpad name (without ~).
+        #[arg(short, long)]
+        owner: String,
+        /// Snap recipe name.
+        #[arg(short, long)]
+        name: String,
+        /// Maximum number of recent completed builds to return (default: 30).
+        #[arg(short, long, default_value = "30", value_parser = parse_positive_u32_limit)]
+        limit: u32,
     },
     /// Request new builds for a snap recipe.
     RequestBuilds {
@@ -3452,7 +3470,10 @@ fn supports_public_reads(command: &Command) -> bool {
             | Command::Question(_)
             | Command::Translation(_)
             | Command::Snap(
-                SnapCommand::Show { .. } | SnapCommand::Find { .. } | SnapCommand::Builds { .. }
+                SnapCommand::Show { .. }
+                    | SnapCommand::Find { .. }
+                    | SnapCommand::Builds { .. }
+                    | SnapCommand::CompletedBuilds { .. }
             )
             | Command::Queue(
                 QueueCommand::Search { .. }

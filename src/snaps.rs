@@ -8,6 +8,7 @@
 //! | [`find_snaps_by_owner`] | List snaps owned by a Launchpad person |
 //! | [`find_snaps_by_store_name`] | Find snaps by registered store name |
 //! | [`get_snap_pending_builds`] | List pending builds for a snap |
+//! | [`get_snap_completed_builds`] | List recent completed builds for a snap |
 //! | [`request_snap_builds`] | Request builds for a snap recipe |
 //!
 //! Reads and entry-creating mutations also have `*_raw` counterparts that
@@ -68,6 +69,10 @@ pub struct SnapBuild {
     pub distro_arch_series_link: Option<String>,
     /// When the build started running.
     pub date_started: Option<Timestamp>,
+    /// When the build finished, for completed builds.
+    pub datebuilt: Option<Timestamp>,
+    /// Architecture the build targets, e.g. `"amd64"`.
+    pub arch_tag: Option<String>,
     /// Build farm queue score.
     pub score: Option<i64>,
     /// Store upload status.
@@ -180,6 +185,39 @@ pub async fn get_snap_pending_builds_raw(
     Collection::fetch_all_raw(client, &url).await
 }
 
+/// List the most recent completed builds for a snap recipe.
+///
+/// Launchpad returns completed builds newest first by `datebuilt`, so `limit`
+/// is the number of most recent builds to fetch.
+pub async fn get_snap_completed_builds(
+    client: &LaunchpadClient,
+    owner: &str,
+    name: &str,
+    limit: u32,
+) -> Result<Vec<SnapBuild>> {
+    Collection::fetch_page(client, &completed_builds_url(client, owner, name, limit)).await
+}
+
+/// Like [`get_snap_completed_builds()`], but return Launchpad's result page.
+///
+/// The page keeps `next_collection_link` when `limit` cut the results short,
+/// and its entries are unmodified.
+pub async fn get_snap_completed_builds_raw(
+    client: &LaunchpadClient,
+    owner: &str,
+    name: &str,
+    limit: u32,
+) -> Result<Raw<Collection<SnapBuild>>> {
+    Collection::fetch_page_raw(client, &completed_builds_url(client, owner, name, limit)).await
+}
+
+fn completed_builds_url(client: &LaunchpadClient, owner: &str, name: &str, limit: u32) -> String {
+    client.url(&format!(
+        "{}/completed_builds?ws.size={limit}",
+        snap_path(owner, name)
+    ))
+}
+
 /// Request builds for a snap recipe.
 ///
 /// `archive_url` should be the full Launchpad API URL of the archive, e.g.
@@ -269,6 +307,32 @@ mod tests {
         let snap: Snap = serde_json::from_str(json).unwrap();
         assert_eq!(snap.name.as_deref(), Some("my-snap"));
         assert_eq!(snap.store_upload, Some(true));
+    }
+
+    #[test]
+    fn snap_build_deserialise_completed() {
+        let json = r#"{
+            "title": "amd64 build of my-snap snap package in ubuntu jammy-updates",
+            "pocket": "Updates",
+            "buildstate": "Successfully built",
+            "requester_link": "https://api.launchpad.net/devel/~jdoe",
+            "distro_arch_series_link": "https://api.launchpad.net/devel/ubuntu/jammy/amd64",
+            "date_started": "2024-03-06T16:30:16.383012+00:00",
+            "datebuilt": "2024-03-06T16:44:25.170667+00:00",
+            "arch_tag": "amd64",
+            "score": null,
+            "store_upload_status": "Uploaded",
+            "upload_log_url": null,
+            "self_link": "https://api.launchpad.net/devel/~jdoe/+snap/my-snap/+build/2411844",
+            "web_link": "https://launchpad.net/~jdoe/+snap/my-snap/+build/2411844"
+        }"#;
+        let build: SnapBuild = serde_json::from_str(json).unwrap();
+        assert_eq!(build.arch_tag.as_deref(), Some("amd64"));
+        assert_eq!(build.buildstate.as_deref(), Some("Successfully built"));
+        assert_eq!(
+            build.datebuilt.map(|ts| ts.to_string()),
+            Some("2024-03-06T16:44:25.170667Z".to_string())
+        );
     }
 
     #[test]
