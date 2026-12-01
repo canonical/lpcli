@@ -4911,6 +4911,7 @@ mod output_layer {
             logged_in,
             username: username.map(str::to_string),
             hardware_account: hardware_account.map(str::to_string),
+            hardware_error: None,
         }
     }
 
@@ -4964,6 +4965,40 @@ mod output_layer {
                 );
             }
         }
+    }
+
+    #[test]
+    fn status_reports_hardware_grant_load_error_without_classic_fallback() {
+        let auth = status::AuthStatus {
+            logged_in: false,
+            username: None,
+            hardware_account: None,
+            hardware_error: Some("Corrupt hardware grant JSON".into()),
+        };
+        let report = status_report(&online(), &auth);
+        assert_eq!(
+            report.json["lpcli"]["authentication"],
+            serde_json::json!({
+                "credentials": "hardware_token",
+                "account": null,
+                "verified": false,
+                "error": "Corrupt hardware grant JSON",
+            })
+        );
+        let plain = render(&report, OutputMode::Plain);
+        assert!(
+            plain.contains("Hardware-bound grant could not be loaded."),
+            "{plain}"
+        );
+        assert!(
+            plain.contains("Reason: Corrupt hardware grant JSON"),
+            "{plain}"
+        );
+        let rich = render(&report, OutputMode::Rich);
+        assert!(
+            rich.contains("Hardware-bound grant could not be loaded."),
+            "{rich}"
+        );
     }
 }
 

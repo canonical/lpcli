@@ -241,6 +241,50 @@ async fn hardware_keys_raw_fetches_every_page_unchanged() {
     }
 }
 
+#[tokio::test]
+async fn registered_keys_raw_rejects_cross_origin_me_links() {
+    let mut api = isolated_mock_server().await;
+    let mut foreign = isolated_mock_server().await;
+    let api_base = api.url();
+    let foreign_base = foreign.url();
+
+    let never_foreign = foreign
+        .mock("GET", mockito::Matcher::Any)
+        .expect(0)
+        .create_async()
+        .await;
+
+    let root_cross = api
+        .mock("GET", "/")
+        .with_body(serde_json::json!({"me_link": format!("{foreign_base}/people/+me")}).to_string())
+        .expect(1)
+        .create_async()
+        .await;
+    let client = mock_read_client(&api, true);
+    let err = registered_keys_raw(&client).await.unwrap_err();
+    assert!(err.to_string().contains("cross-origin"), "{err}");
+    root_cross.assert_async().await;
+
+    let root_ok = api
+        .mock("GET", "/")
+        .with_body(serde_json::json!({"me_link": format!("{api_base}/people/+me")}).to_string())
+        .expect(1)
+        .create_async()
+        .await;
+    let person_bad_self = api
+        .mock("GET", "/people/+me")
+        .with_body(serde_json::json!({"self_link": format!("{foreign_base}/~alice")}).to_string())
+        .expect(1)
+        .create_async()
+        .await;
+    let err = registered_keys_raw(&client).await.unwrap_err();
+    assert!(err.to_string().contains("cross-origin"), "{err}");
+
+    root_ok.assert_async().await;
+    person_bad_self.assert_async().await;
+    never_foreign.assert_async().await;
+}
+
 #[test]
 fn grant_show_never_includes_account_token_or_secret() {
     let store = GrantStore::File("/home/example/.config/lpcli/grant.json".into());
