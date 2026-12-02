@@ -113,10 +113,17 @@ pub enum BugTaskStatus {
     Triaged,
     #[serde(rename = "In Progress")]
     InProgress,
+    Deferred,
     #[serde(rename = "Fix Committed")]
     FixCommitted,
     #[serde(rename = "Fix Released")]
     FixReleased,
+    #[serde(rename = "Does Not Exist")]
+    DoesNotExist,
+    #[serde(rename = "Incomplete (with response)")]
+    IncompleteWithResponse,
+    #[serde(rename = "Incomplete (without response)")]
+    IncompleteWithoutResponse,
     Unknown,
 }
 
@@ -132,8 +139,12 @@ impl std::fmt::Display for BugTaskStatus {
             Self::Confirmed => "Confirmed",
             Self::Triaged => "Triaged",
             Self::InProgress => "In Progress",
+            Self::Deferred => "Deferred",
             Self::FixCommitted => "Fix Committed",
             Self::FixReleased => "Fix Released",
+            Self::DoesNotExist => "Does Not Exist",
+            Self::IncompleteWithResponse => "Incomplete (with response)",
+            Self::IncompleteWithoutResponse => "Incomplete (without response)",
             Self::Unknown => "Unknown",
         };
         write!(f, "{s}")
@@ -3352,9 +3363,50 @@ mod tests {
     #[test]
     fn bug_task_status_display() {
         assert_eq!(BugTaskStatus::New.to_string(), "New");
+        assert_eq!(BugTaskStatus::Incomplete.to_string(), "Incomplete");
+        assert_eq!(BugTaskStatus::Deferred.to_string(), "Deferred");
         assert_eq!(BugTaskStatus::FixReleased.to_string(), "Fix Released");
         assert_eq!(BugTaskStatus::WontFix.to_string(), "Won't Fix");
         assert_eq!(BugTaskStatus::InProgress.to_string(), "In Progress");
+        assert_eq!(BugTaskStatus::DoesNotExist.to_string(), "Does Not Exist");
+        assert_eq!(
+            BugTaskStatus::IncompleteWithResponse.to_string(),
+            "Incomplete (with response)"
+        );
+        assert_eq!(
+            BugTaskStatus::IncompleteWithoutResponse.to_string(),
+            "Incomplete (without response)"
+        );
+    }
+
+    /// Every status Launchpad accepts round-trips through its API spelling,
+    /// including the remote-tracker states that only appear on tasks linked
+    /// to an external bug tracker.
+    #[test]
+    fn bug_task_status_serde_round_trip() {
+        let statuses = [
+            BugTaskStatus::New,
+            BugTaskStatus::Incomplete,
+            BugTaskStatus::Opinion,
+            BugTaskStatus::Invalid,
+            BugTaskStatus::WontFix,
+            BugTaskStatus::Expired,
+            BugTaskStatus::Confirmed,
+            BugTaskStatus::Triaged,
+            BugTaskStatus::InProgress,
+            BugTaskStatus::Deferred,
+            BugTaskStatus::FixCommitted,
+            BugTaskStatus::FixReleased,
+            BugTaskStatus::DoesNotExist,
+            BugTaskStatus::IncompleteWithResponse,
+            BugTaskStatus::IncompleteWithoutResponse,
+        ];
+        for status in statuses {
+            let json = serde_json::to_string(&status).unwrap();
+            assert_eq!(json, format!(r#""{status}""#));
+            let parsed: BugTaskStatus = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, status);
+        }
     }
 
     #[test]

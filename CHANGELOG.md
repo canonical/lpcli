@@ -25,6 +25,13 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
 
 ### Fixed
 
+- `lpcli bug set-status` and `lpcli bug add-task` now accept every status
+  Launchpad accepts, adding `incomplete`, `deferred`, `does-not-exist`,
+  `incomplete-with-response`, and `incomplete-without-response` to the
+  ten that were previously selectable.
+- Bug status arguments are matched case-insensitively and also accept
+  Launchpad's display spelling, so `in-progress`, `In-Progress`, and
+  `In Progress` are equivalents.
 - API 404 errors now inspect the Launchpad response body and explain when a
   path is a web-UI page (for example `~person/+git`) rather than a REST API
   resource, or when an existing API object has no such part. Genuinely

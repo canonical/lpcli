@@ -553,8 +553,9 @@ lpcli bug mark-duplicate --bug-id 123456 --duplicate-of 654321
 lpcli bug unmark-duplicate --bug-id 123456
 
 # Change the status of a bug task (--target is the name shown by 'lpcli bug tasks';
-# status values are kebab-case: new, confirmed, triaged, in-progress,
-# fix-committed, fix-released, invalid, wont-fix, opinion, expired)
+# status values are kebab-case: new, incomplete, confirmed, triaged, in-progress,
+# deferred, fix-committed, fix-released, invalid, wont-fix, opinion, expired,
+# does-not-exist, incomplete-with-response, incomplete-without-response)
 lpcli bug set-status --bug-id 123456 --target curl \
     --series noble --status in-progress
 
