@@ -185,7 +185,7 @@ retry only the parts that failed.
 | Show a person or team | `lpcli person show --name my-username` |
 | Search people | `lpcli person search --query "John Doe"` |
 | List team members | `lpcli person members --team ubuntu-security` |
-| List bugs for a person | `lpcli person bugs --name my-username` |
+| List bugs for a person | `lpcli person bugs --name my-username`; to narrow to a target, package or status, use `lpcli bug search --assignee my-username` |
 | List PPAs | `lpcli person ppas --name my-username` |
 | List owned teams | `lpcli person owned-teams --name my-username` |
 
