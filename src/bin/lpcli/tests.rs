@@ -5320,6 +5320,56 @@ fn cli_bug_watches_and_tasks_short_bug_id_flags() {
     assert_eq!(bug_id, 2174521);
 }
 
+// -----------------------------------------------------------------------
+// bug search
+// -----------------------------------------------------------------------
+
+/// `bug search --status` is repeatable and also takes a comma-separated list,
+/// so one search can cover several statuses.
+#[test]
+fn cli_bug_search_accepts_repeated_and_comma_separated_statuses() {
+    fn display(statuses: &[BugTaskStatus]) -> Vec<String> {
+        statuses.iter().map(ToString::to_string).collect()
+    }
+
+    let repeated = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "search",
+        "--status",
+        "confirmed",
+        "--status",
+        "in-progress",
+    ])
+    .unwrap();
+    let Command::Bug(BugCommand::Search { status, .. }) = repeated.command else {
+        panic!("expected search");
+    };
+    assert_eq!(display(&status), ["Confirmed", "In Progress"]);
+
+    let comma =
+        Cli::try_parse_from(["lpcli", "bug", "search", "--status", "new,confirmed"]).unwrap();
+    let Command::Bug(BugCommand::Search { status, .. }) = comma.command else {
+        panic!("expected search");
+    };
+    assert_eq!(display(&status), ["New", "Confirmed"]);
+
+    let unfiltered = Cli::try_parse_from(["lpcli", "bug", "search"]).unwrap();
+    let Command::Bug(BugCommand::Search { status, .. }) = unfiltered.command else {
+        panic!("expected search");
+    };
+    assert!(status.is_empty());
+}
+
+/// An unknown search status is a usage error (exit code 2), not a Launchpad
+/// 400 on every query that would have matched.
+#[test]
+fn cli_bug_search_rejects_unknown_status() {
+    let error =
+        Cli::try_parse_from(["lpcli", "bug", "search", "--status", "In-Progressing"]).unwrap_err();
+    assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+}
+
 #[rustfmt::skip]
 #[test]
 fn find_task_to_link_without_selector_auto_links_single_task() {

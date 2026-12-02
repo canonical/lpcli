@@ -1307,8 +1307,10 @@ pub(crate) async fn bug_outcome(
             keyword,
             limit,
         } => {
+            let statuses: Vec<String> = status.iter().map(ToString::to_string).collect();
+            let status_refs: Vec<&str> = statuses.iter().map(String::as_str).collect();
             let params = BugSearchParams {
-                status: status.as_deref(),
+                statuses: &status_refs,
                 importance: importance.as_deref(),
                 tag: tag.as_deref(),
                 package_name: package.as_deref(),

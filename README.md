@@ -514,6 +514,10 @@ lpcli bug search --target ubuntu --tag "regression-update" --limit 10
 # Search bugs by importance
 lpcli bug search --target ubuntu --importance "Critical" --limit 10
 
+# Search across several statuses: repeat --status, or pass a comma-separated list
+lpcli bug search --target ubuntu --package input-remapper \
+    --status confirmed --status in-progress --limit 20
+
 # Add a comment to a bug
 lpcli bug add-comment --bug-id 123456 --message "Reproduced on noble."
 

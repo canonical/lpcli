@@ -770,8 +770,10 @@ enum BugCommand {
         #[arg(short, long, default_value = "ubuntu")]
         target: String,
         /// Filter by status (e.g. "New", "Confirmed", "Fix Released").
-        #[arg(short, long)]
-        status: Option<String>,
+        /// Repeat the option (or pass a comma-separated list) to match any of
+        /// several statuses, e.g. every open one.
+        #[arg(short, long, value_delimiter = ',', ignore_case = true)]
+        status: Vec<BugTaskStatus>,
         /// Filter by importance (e.g. "Critical", "High").
         #[arg(short, long)]
         importance: Option<String>,

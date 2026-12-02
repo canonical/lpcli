@@ -12,6 +12,12 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
 
 ### Added
 
+- `lpcli bug search --status` is repeatable and accepts a comma-separated
+  list, so one search can match several statuses (for example every open
+  one). Each value is now checked against the bug status vocabulary before
+  the request, so a typo is a usage error (exit code 2) instead of a
+  Launchpad 400. The library adds `BugSearchParams::statuses`, sent as one
+  repeated `status` parameter per value.
 - `lpcli bug edit-comment` (and library helpers `edit_bug_comment`,
   `edit_bug_comment_raw`) to replace one of your own comment's text in place,
   keeping the previous text as a message revision.
