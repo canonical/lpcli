@@ -417,8 +417,26 @@ impl LaunchpadClient {
         )
     }
 
-    /// Verify that `url` shares the configured Launchpad API origin.
-    pub(crate) fn ensure_same_api_origin(&self, url: &str, context: &str) -> Result<()> {
+    /// Verify that `url` shares the configured Launchpad API origin and carries
+    /// no embedded userinfo credentials.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LpError::Other`] when `url` is malformed, contains embedded
+    /// username/password credentials, or does not match the client's API origin.
+    pub fn ensure_same_api_origin(&self, url: &str, context: &str) -> Result<()> {
+        let parsed = url::Url::parse(url).map_err(|_| {
+            LpError::Other(format!(
+                "Refusing to follow invalid Launchpad {context}: {}",
+                crate::download::redact_url_for_display(url)
+            ))
+        })?;
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(LpError::Other(format!(
+                "Refusing to follow Launchpad {context} with embedded credentials: {}",
+                crate::download::redact_url_for_display(url)
+            )));
+        }
         if !same_origin(url, &self.base_url) {
             return Err(LpError::Other(format!(
                 "Refusing to follow cross-origin Launchpad {context}: {}",
@@ -3694,5 +3712,33 @@ mod tests {
 
         early_mock.assert_async().await;
         late_mock.assert_async().await;
+    }
+
+    #[test]
+    fn ensure_same_api_origin_accepts_same_origin_and_rejects_foreign_or_credentialed() {
+        let client = LaunchpadClient::new(None).with_base_url("https://api.launchpad.net/devel");
+        client
+            .ensure_same_api_origin("https://api.launchpad.net/1.0/people/+me", "me_link")
+            .unwrap();
+
+        let err_cross = client
+            .ensure_same_api_origin(
+                "https://evil.example/people/+me?oauth_token=toksecret",
+                "me_link",
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err_cross.contains("cross-origin"), "{err_cross}");
+        assert!(!err_cross.contains("toksecret"), "{err_cross}");
+
+        let err_creds = client
+            .ensure_same_api_origin(
+                "https://user:pwsecret@api.launchpad.net/devel/people/+me",
+                "me_link",
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err_creds.contains("embedded credentials"), "{err_creds}");
+        assert!(!err_creds.contains("pwsecret"), "{err_creds}");
     }
 }

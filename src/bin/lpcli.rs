@@ -3290,7 +3290,9 @@ impl StatusCredentials {
 fn status_report(server: &status::ServerStatus, auth: &status::AuthStatus) -> Report {
     // Launchpad names have no leading `~`; the display form adds one.
     let name = |account: &str| account.trim_start_matches('~').to_string();
-    let (credentials, account, verified) = if let Some(account) = &auth.hardware_account {
+    let (credentials, account, verified) = if auth.hardware_error.is_some() {
+        (StatusCredentials::HardwareToken, None, false)
+    } else if let Some(account) = &auth.hardware_account {
         (StatusCredentials::HardwareToken, Some(name(account)), false)
     } else if auth.logged_in {
         let account = auth.username.as_deref().map(name);
@@ -3301,43 +3303,53 @@ fn status_report(server: &status::ServerStatus, auth: &status::AuthStatus) -> Re
     };
 
     let mut blocks = vec![Block::Heading("Authentication".into())];
-    match (credentials, &account) {
-        (StatusCredentials::HardwareToken, Some(account)) => {
-            blocks.push(Block::Status(
+    if let Some(error) = &auth.hardware_error {
+        blocks.push(Block::Status(
+            Level::Error,
+            vec![Span::Text(
+                "Hardware-bound grant could not be loaded.".into(),
+            )],
+        ));
+        blocks.push(Block::Field("Reason", error.clone()));
+    } else {
+        match (credentials, &account) {
+            (StatusCredentials::HardwareToken, Some(account)) => {
+                blocks.push(Block::Status(
+                    Level::Ok,
+                    vec![
+                        Span::Text("Hardware-bound grant stored for ".into()),
+                        Span::Name(format!("~{account}")),
+                    ],
+                ));
+                blocks.push(Block::Note(vec![Span::Text(
+                    "Not verified with Launchpad, which would need a touch of your security key."
+                        .into(),
+                )]));
+            }
+            (StatusCredentials::OAuth, Some(account)) => blocks.push(Block::Status(
                 Level::Ok,
                 vec![
-                    Span::Text("Hardware-bound grant stored for ".into()),
+                    Span::Text("Logged in as ".into()),
                     Span::Name(format!("~{account}")),
                 ],
-            ));
-            blocks.push(Block::Note(vec![Span::Text(
-                "Not verified with Launchpad, which would need a touch of your security key."
-                    .into(),
-            )]));
+            )),
+            (StatusCredentials::OAuth, None) | (StatusCredentials::HardwareToken, None) => {
+                blocks.push(Block::Status(
+                    Level::Warning,
+                    vec![Span::Text(
+                        "Credentials found (could not verify with server)".into(),
+                    )],
+                ));
+            }
+            (StatusCredentials::None, _) => blocks.push(Block::Status(
+                Level::Error,
+                vec![
+                    Span::Text("Not logged in. Run ".into()),
+                    Span::Command("lpcli login".into()),
+                    Span::Text(" to authenticate.".into()),
+                ],
+            )),
         }
-        (StatusCredentials::OAuth, Some(account)) => blocks.push(Block::Status(
-            Level::Ok,
-            vec![
-                Span::Text("Logged in as ".into()),
-                Span::Name(format!("~{account}")),
-            ],
-        )),
-        (StatusCredentials::OAuth, None) | (StatusCredentials::HardwareToken, None) => {
-            blocks.push(Block::Status(
-                Level::Warning,
-                vec![Span::Text(
-                    "Credentials found (could not verify with server)".into(),
-                )],
-            ));
-        }
-        (StatusCredentials::None, _) => blocks.push(Block::Status(
-            Level::Error,
-            vec![
-                Span::Text("Not logged in. Run ".into()),
-                Span::Command("lpcli login".into()),
-                Span::Text(" to authenticate.".into()),
-            ],
-        )),
     }
 
     blocks.push(Block::Break);
@@ -3360,13 +3372,17 @@ fn status_report(server: &status::ServerStatus, auth: &status::AuthStatus) -> Re
         }
     }
 
+    let mut auth_json = serde_json::json!({
+        "credentials": credentials.key(),
+        "account": account,
+        "verified": verified,
+    });
+    if let Some(error) = &auth.hardware_error {
+        auth_json["error"] = serde_json::json!(error);
+    }
     let json = serde_json::json!({
         "lpcli": {
-            "authentication": {
-                "credentials": credentials.key(),
-                "account": account,
-                "verified": verified,
-            },
+            "authentication": auth_json,
             "server": {
                 "reachable": server.reachable,
                 "http_status": server.http_status,
