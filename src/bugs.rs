@@ -3472,6 +3472,23 @@ mod tests {
         assert!(params.limit.is_none());
     }
 
+    /// `assignee` accepts a Launchpad username, with or without the leading
+    /// `~`, and expands it to the person link Launchpad's `searchTasks`
+    /// expects; a full link is passed through unchanged.
+    #[test]
+    fn bug_search_url_expands_assignee() {
+        let client = LaunchpadClient::new(None);
+        let person = "assignee=https%3A%2F%2Fapi.launchpad.net%2Fdevel%2F%7Eenr0n";
+        for assignee in ["enr0n", "~enr0n", "https://api.launchpad.net/devel/~enr0n"] {
+            let params = BugSearchParams {
+                assignee: Some(assignee),
+                ..Default::default()
+            };
+            let url = search_tasks_url(&client, "ubuntu", &params);
+            assert!(url.contains(person), "assignee '{assignee}' gave: {url}");
+        }
+    }
+
     #[test]
     fn bug_tracker_deserialise() {
         let json = r#"{

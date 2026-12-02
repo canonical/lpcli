@@ -5320,6 +5320,33 @@ fn cli_bug_watches_and_tasks_short_bug_id_flags() {
     assert_eq!(bug_id, 2174521);
 }
 
+// -----------------------------------------------------------------------
+// bug search
+// -----------------------------------------------------------------------
+
+/// `bug search --assignee` (or `-a`) is carried through to the search
+/// parameters, with or without the leading `~`.
+#[test]
+fn cli_bug_search_accepts_assignee() {
+    let long = Cli::try_parse_from(["lpcli", "bug", "search", "--assignee", "enr0n"]).unwrap();
+    let Command::Bug(BugCommand::Search { assignee, .. }) = long.command else {
+        panic!("expected search");
+    };
+    assert_eq!(assignee.as_deref(), Some("enr0n"));
+
+    let short = Cli::try_parse_from(["lpcli", "bug", "search", "-a", "~enr0n"]).unwrap();
+    let Command::Bug(BugCommand::Search { assignee, .. }) = short.command else {
+        panic!("expected search");
+    };
+    assert_eq!(assignee.as_deref(), Some("~enr0n"));
+
+    let unfiltered = Cli::try_parse_from(["lpcli", "bug", "search"]).unwrap();
+    let Command::Bug(BugCommand::Search { assignee, .. }) = unfiltered.command else {
+        panic!("expected search");
+    };
+    assert!(assignee.is_none());
+}
+
 #[rustfmt::skip]
 #[test]
 fn find_task_to_link_without_selector_auto_links_single_task() {

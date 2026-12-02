@@ -12,6 +12,10 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
 
 ### Added
 
+- `lpcli bug search --assignee USERNAME` filters by assignee. The Launchpad
+  username may be given with or without the leading `~`; the library's
+  `BugSearchParams::assignee` already supported the filter but the CLI did
+  not expose it.
 - `lpcli bug edit-comment` (and library helpers `edit_bug_comment`,
   `edit_bug_comment_raw`) to replace one of your own comment's text in place,
   keeping the previous text as a message revision.

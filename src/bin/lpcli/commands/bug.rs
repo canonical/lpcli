@@ -1305,6 +1305,7 @@ pub(crate) async fn bug_outcome(
             tag,
             package,
             keyword,
+            assignee,
             limit,
         } => {
             let params = BugSearchParams {
@@ -1313,8 +1314,8 @@ pub(crate) async fn bug_outcome(
                 tag: tag.as_deref(),
                 package_name: package.as_deref(),
                 search_text: keyword.as_deref(),
+                assignee: assignee.as_deref(),
                 limit: Some(limit),
-                ..Default::default()
             };
             let page = bugs::search_bugs_raw(client, &target, &params).await?;
             BugOutcome::report(bug_search_report(&page))

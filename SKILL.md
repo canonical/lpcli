@@ -139,6 +139,7 @@ retry only the parts that failed.
 | Search bugs by keyword | `lpcli bug search --target ubuntu --keyword "kernel panic" --limit 20` |
 | Search bugs by tag | `lpcli bug search --target ubuntu --tag "regression-update" --limit 10` |
 | Search bugs by importance | `lpcli bug search --target ubuntu --importance "Critical" --limit 10` |
+| Search bugs assigned to a person | `lpcli bug search --target ubuntu --package systemd --assignee enr0n` |
 | Add a comment | `lpcli bug add-comment --bug-id 123456 --message "Reproduced on noble."` or `--message-file ./reply.txt` (`-` reads stdin) |
 | List comments | `lpcli bug comments --bug-id 123456` |
 | Find a comment index | `lpcli --format json bug comments --bug-id 123456`; the JSON's `lpcli.comment_indexes` array lists them |

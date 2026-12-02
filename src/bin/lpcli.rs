@@ -785,6 +785,9 @@ enum BugCommand {
         /// Keyword search against bug titles and descriptions.
         #[arg(short, long)]
         keyword: Option<String>,
+        /// Filter by assignee Launchpad username (without the leading "~").
+        #[arg(short = 'a', long)]
+        assignee: Option<String>,
         /// Maximum results to return.
         #[arg(short, long, default_value = "25")]
         limit: u32,

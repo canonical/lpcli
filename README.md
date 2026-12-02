@@ -514,6 +514,9 @@ lpcli bug search --target ubuntu --tag "regression-update" --limit 10
 # Search bugs by importance
 lpcli bug search --target ubuntu --importance "Critical" --limit 10
 
+# Search bugs assigned to a person (with or without the leading "~")
+lpcli bug search --target ubuntu --package systemd --assignee enr0n --limit 20
+
 # Add a comment to a bug
 lpcli bug add-comment --bug-id 123456 --message "Reproduced on noble."
 
