@@ -178,9 +178,9 @@ retry only the parts that failed.
 | Remove all tags | `lpcli bug tag --bug-id 123456 --remove-all-tags` |
 | Replace all tags | `lpcli bug tag --bug-id 123456 --remove-all-tags --add-many-tags "new-tag-1, new-tag-2"` |
 
-Status arguments are case-insensitive and accept either kebab-case
-(`in-progress`, `wont-fix`, `incomplete`) or Launchpad's display spelling
-(`In Progress`, `Won't Fix`). All 15 statuses Launchpad accepts are valid; the
+Status arguments are case-insensitive, so `in-progress`, `In-Progress` and
+Launchpad's display spelling `In Progress` all select the same status (likewise
+`won't fix` and `wont-fix`). All 15 statuses Launchpad accepts are valid; the
 remote-tracker states (`does-not-exist`, `incomplete-with-response`,
 `incomplete-without-response`) only describe tasks linked to an external bug
 tracker. Invalid values are rejected locally as usage errors (exit code 2)
