@@ -23,6 +23,14 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
   collection order, deleted messages included) for `delete-comment` and
   `edit-comment`.
 
+### Fixed
+
+- API 404 errors now inspect the Launchpad response body and explain when a
+  path is a web-UI page (for example `~person/+git`) rather than a REST API
+  resource, or when an existing API object has no such part. Genuinely
+  absent objects still report `Not found: The requested resource does not
+  exist on Launchpad.` No additional request is made.
+
 ## [0.5.2] - 2026-11-25
 
 ### Added
