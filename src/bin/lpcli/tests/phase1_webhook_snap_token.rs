@@ -20,6 +20,9 @@ const MODES: [OutputMode; 4] = [
 
 const LP: &str = "https://api.launchpad.net/devel";
 const TIMESTAMP: &str = "2026-01-02T03:04:05.678901+00:00";
+/// A completed build's `datebuilt`, deliberately not a `date_*` key so the
+/// snapshot keeps the value that `--limit` is meant to show.
+const BUILT: &str = "2024-05-10T10:26:11.136801+00:00";
 const TOKEN_SECRET: &str = "tok-0123456789abcdef";
 
 // ---------------------------------------------------------------------------
@@ -243,6 +246,51 @@ fn snap_build_json(base: &str, id: u32, arch: &str, score: i64) -> Value {
         "upload_log_url": null,
         "web_link": format!("https://launchpad.net/~jdoe/+snap/my-snap/+build/{id}"),
     })
+}
+
+fn completed_build_json(
+    base: &str,
+    id: u32,
+    arch: &str,
+    buildstate: &str,
+    upload_status: &str,
+) -> Value {
+    json!({
+        "arch_tag": arch,
+        "build_log_url": null,
+        "buildstate": buildstate,
+        "date_started": BUILT,
+        "datebuilt": BUILT,
+        "distro_arch_series_link": format!("{base}/ubuntu/jammy/{arch}"),
+        "http_etag": "\"etag-build\"",
+        "pocket": "Updates",
+        "requester_link": format!("{base}/~jdoe"),
+        "resource_type_link": format!("{base}/#snap_build"),
+        "revision_id": null,
+        "score": null,
+        "self_link": format!("{base}/~jdoe/+snap/my-snap/+build/{id}"),
+        "store_upload_status": upload_status,
+        "title": format!("{arch} build of my-snap snap package in ubuntu jammy-updates"),
+        "upload_log_url": null,
+        "web_link": format!("https://launchpad.net/~jdoe/+snap/my-snap/+build/{id}"),
+    })
+}
+
+/// A Launchpad collection page, which (unlike [`collection`]) carries a
+/// `resource_type_link` and a continuation link.
+fn completed_page(base: &str, entries: Vec<Value>, limit: u32, total: u64) -> Value {
+    let mut page = json!({
+        "entries": entries,
+        "resource_type_link": format!("{base}/#snap_build-page-resource"),
+        "start": 0,
+        "total_size": total,
+    });
+    if u64::from(limit) < total {
+        page["next_collection_link"] = json!(format!(
+            "{base}/~jdoe/+snap/my-snap/completed_builds?ws.size={limit}&memo={limit}&ws.start={limit}"
+        ));
+    }
+    page
 }
 
 fn access_token_json(base: &str, target: &str, id: u32, last_used: Value) -> Value {
@@ -698,6 +746,471 @@ async fn snap_builds_prints_launchpad_collection() {
     .unwrap();
     assert_read("snap_builds", &result, &body, Some(2), &server.url());
     builds.assert_async().await;
+}
+
+#[tokio::test]
+async fn snap_completed_builds_prints_launchpad_page() {
+    let mut server = mockito::Server::new_async().await;
+    let base = server.url();
+    let body = completed_page(
+        &base,
+        vec![
+            completed_build_json(&base, 21, "amd64", "Successfully built", "Uploaded"),
+            completed_build_json(&base, 22, "arm64", "Failed to build", "Unscheduled"),
+        ],
+        2,
+        40,
+    );
+    let completed = server
+        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
+        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "2".into()))
+        .with_body(body.to_string())
+        .create_async()
+        .await;
+
+    let client = mock_read_client(&server, false);
+    let result = snap_result(
+        &client,
+        snap(&[
+            "completed-builds",
+            "--owner",
+            "jdoe",
+            "--name",
+            "my-snap",
+            "--limit",
+            "2",
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_read("snap_completed_builds", &result, &body, Some(2), &base);
+    completed.assert_async().await;
+}
+
+#[tokio::test]
+async fn snap_completed_builds_without_history_prints_empty_list() {
+    let mut server = mockito::Server::new_async().await;
+    let base = server.url();
+    // Launchpad answers 200 with an empty collection, not a 404.
+    let body = json!({
+        "entries": [],
+        "resource_type_link": format!("{base}/#snap_build-page-resource"),
+        "start": 0,
+        "total_size": 0,
+    });
+    let completed = server
+        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
+        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "30".into()))
+        .with_body(body.to_string())
+        .create_async()
+        .await;
+
+    let client = mock_read_client(&server, false);
+    let result = snap_result(
+        &client,
+        snap(&["completed-builds", "--owner", "jdoe", "--name", "my-snap"]),
+    )
+    .await
+    .unwrap();
+    assert_read(
+        "snap_completed_builds_empty",
+        &result,
+        &body,
+        Some(0),
+        &base,
+    );
+    completed.assert_async().await;
+}
+
+/// The owner-level path 404s for a project-scoped recipe; the command resolves
+/// it once through the owner's recipe list and then continues.
+#[tokio::test]
+async fn snap_completed_builds_resolves_a_project_scoped_recipe() {
+    let mut server = mockito::Server::new_async().await;
+    let base = server.url();
+    let project_link = format!("{base}/~jdoe/my-project/+snap/my-snap");
+    let owner_level = server
+        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
+        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()))
+        .with_status(404)
+        .with_body("Object: <Person jdoe>, name: 'my-snap'")
+        .create_async()
+        .await;
+    let mut recipe = snap_json(&base, "my-snap", json!("my-snap"), false);
+    recipe["self_link"] = json!(project_link);
+    recipe["web_link"] = json!("https://launchpad.net/~jdoe/my-project/+snap/my-snap");
+    let find = server
+        .mock("GET", "/+snaps")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
+            mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~jdoe")),
+        ]))
+        .with_body(collection(vec![recipe]).to_string())
+        .create_async()
+        .await;
+    let body = completed_page(
+        &base,
+        vec![completed_build_json(
+            &base,
+            21,
+            "amd64",
+            "Successfully built",
+            "Uploaded",
+        )],
+        1,
+        1,
+    );
+    let scoped = server
+        .mock("GET", "/~jdoe/my-project/+snap/my-snap/completed_builds")
+        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()))
+        .with_body(body.to_string())
+        .create_async()
+        .await;
+
+    let client = mock_read_client(&server, false);
+    let result = snap_result(
+        &client,
+        snap(&[
+            "completed-builds",
+            "--owner",
+            "jdoe",
+            "--name",
+            "my-snap",
+            "--limit",
+            "1",
+        ]),
+    )
+    .await
+    .unwrap();
+
+    assert_read(
+        "snap_completed_builds_project_scoped",
+        &result,
+        &body,
+        Some(1),
+        &base,
+    );
+    owner_level.assert_async().await;
+    find.assert_async().await;
+    scoped.assert_async().await;
+}
+
+#[tokio::test]
+async fn snap_show_with_project_skips_resolution() {
+    let mut server = mockito::Server::new_async().await;
+    let base = server.url();
+    let mut body = snap_json(&base, "my-snap", json!("my-snap"), false);
+    body["self_link"] = json!(format!("{base}/~jdoe/my-project/+snap/my-snap"));
+    let owner_level = server
+        .mock("GET", "/~jdoe/+snap/my-snap")
+        .expect(0)
+        .create_async()
+        .await;
+    let find = server.mock("GET", "/+snaps").expect(0).create_async().await;
+    let scoped = server
+        .mock("GET", "/~jdoe/my-project/+snap/my-snap")
+        .with_body(body.to_string())
+        .create_async()
+        .await;
+
+    let client = mock_read_client(&server, false);
+    let result = snap_result(
+        &client,
+        snap(&[
+            "show",
+            "--owner",
+            "jdoe",
+            "--name",
+            "my-snap",
+            "--project",
+            "my-project",
+        ]),
+    )
+    .await
+    .unwrap();
+
+    assert_read("snap_show_project_scoped", &result, &body, None, &base);
+    owner_level.assert_async().await;
+    find.assert_async().await;
+    scoped.assert_async().await;
+}
+
+/// Two projects of one owner may use the same recipe name; the command asks for
+/// `--project` instead of guessing.
+#[tokio::test]
+async fn snap_completed_builds_ambiguous_project_is_a_usage_error() {
+    let mut server = mockito::Server::new_async().await;
+    let base = server.url();
+    let mut first = snap_json(&base, "my-snap", json!("my-snap"), false);
+    first["self_link"] = json!(format!("{base}/~jdoe/one/+snap/my-snap"));
+    first["web_link"] = json!("https://launchpad.net/~jdoe/one/+snap/my-snap");
+    let mut second = snap_json(&base, "my-snap", json!("my-snap"), false);
+    second["self_link"] = json!(format!("{base}/~jdoe/two/+snap/my-snap"));
+    second["web_link"] = json!("https://launchpad.net/~jdoe/two/+snap/my-snap");
+    let owner_level = server
+        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
+        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "30".into()))
+        .with_status(404)
+        .with_body("Object: <Person jdoe>, name: 'my-snap'")
+        .create_async()
+        .await;
+    let find = server
+        .mock("GET", "/+snaps")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
+            mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~jdoe")),
+        ]))
+        .with_body(collection(vec![first, second]).to_string())
+        .create_async()
+        .await;
+
+    let client = mock_read_client(&server, false);
+    let err = snap_result(
+        &client,
+        snap(&["completed-builds", "--owner", "jdoe", "--name", "my-snap"]),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(err.exit_code(), 2, "{err:?}");
+    let rendered: Value =
+        serde_json::from_str(&Output::fixed(OutputMode::Json, false, 100).render_error(&err))
+            .unwrap();
+    assert_eq!(rendered["error"]["kind"], "usage");
+    let message = rendered["error"]["message"].as_str().unwrap();
+    assert!(message.contains("~jdoe/one/+snap/my-snap"), "{message}");
+    assert!(message.contains("~jdoe/two/+snap/my-snap"), "{message}");
+    assert!(message.contains("--project"), "{message}");
+    owner_level.assert_async().await;
+    find.assert_async().await;
+}
+
+#[tokio::test]
+async fn snap_show_last_build_prints_recipe_and_completed_page() {
+    let mut server = mockito::Server::new_async().await;
+    let base = server.url();
+    let snap_body = snap_json(&base, "my-snap", json!("my-snap"), false);
+    let page = completed_page(
+        &base,
+        vec![completed_build_json(
+            &base,
+            21,
+            "amd64",
+            "Successfully built",
+            "Uploaded",
+        )],
+        1,
+        40,
+    );
+    let show = server
+        .mock("GET", "/~jdoe/+snap/my-snap")
+        .with_body(snap_body.to_string())
+        .expect(2)
+        .create_async()
+        .await;
+    let completed = server
+        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
+        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()))
+        .with_body(page.to_string())
+        .expect(1)
+        .create_async()
+        .await;
+
+    let client = mock_read_client(&server, false);
+
+    // Without the flag the recipe is read once and no build page is fetched.
+    let plain = snap_result(
+        &client,
+        snap(&["show", "--owner", "jdoe", "--name", "my-snap"]),
+    )
+    .await
+    .unwrap();
+    let CommandResult::Read(report) = &plain else {
+        panic!("snap show must be a read");
+    };
+    assert_eq!(report.json, snap_body);
+
+    let result = snap_result(
+        &client,
+        snap(&[
+            "show",
+            "--owner",
+            "jdoe",
+            "--name",
+            "my-snap",
+            "--last-build",
+        ]),
+    )
+    .await
+    .unwrap();
+    let expected = json!({"snap": snap_body, "completed_builds": page});
+    assert_read("snap_show_last_build", &result, &expected, None, &base);
+    show.assert_async().await;
+    completed.assert_async().await;
+}
+
+/// When `snap show --last-build` is called without `--project` for a
+/// project-scoped recipe, the recipe's resolved `self_link` is reused for the
+/// `completed_builds` request instead of repeating `findByOwner`.
+#[tokio::test]
+async fn snap_show_last_build_project_scoped_resolves_only_once() {
+    let mut server = mockito::Server::new_async().await;
+    let base = server.url();
+    let project_link = format!("{base}/~jdoe/my-project/+snap/my-snap");
+    let mut snap_body = snap_json(&base, "my-snap", json!("my-snap"), false);
+    snap_body["self_link"] = json!(project_link);
+    snap_body["web_link"] = json!("https://launchpad.net/~jdoe/my-project/+snap/my-snap");
+
+    let owner_show = server
+        .mock("GET", "/~jdoe/+snap/my-snap")
+        .with_status(404)
+        .with_body("Object: <Person jdoe>, name: 'my-snap'")
+        .expect(1)
+        .create_async()
+        .await;
+    let owner_builds = server
+        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
+        .expect(0)
+        .create_async()
+        .await;
+    let find = server
+        .mock("GET", "/+snaps")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
+            mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~jdoe")),
+        ]))
+        .with_body(collection(vec![snap_body.clone()]).to_string())
+        .expect(1)
+        .create_async()
+        .await;
+    let scoped_show = server
+        .mock("GET", "/~jdoe/my-project/+snap/my-snap")
+        .with_body(snap_body.to_string())
+        .expect(1)
+        .create_async()
+        .await;
+    let page = completed_page(
+        &base,
+        vec![completed_build_json(
+            &base,
+            21,
+            "amd64",
+            "Successfully built",
+            "Uploaded",
+        )],
+        1,
+        1,
+    );
+    let scoped_builds = server
+        .mock("GET", "/~jdoe/my-project/+snap/my-snap/completed_builds")
+        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()))
+        .with_body(page.to_string())
+        .expect(1)
+        .create_async()
+        .await;
+
+    let client = mock_read_client(&server, false);
+    let result = snap_result(
+        &client,
+        snap(&[
+            "show",
+            "--owner",
+            "jdoe",
+            "--name",
+            "my-snap",
+            "--last-build",
+        ]),
+    )
+    .await
+    .unwrap();
+    let rich = render(&result, OutputMode::Rich, false);
+    assert!(rich.contains("Last build: 2024-05-10 10:26"), "{rich}");
+
+    owner_show.assert_async().await;
+    owner_builds.assert_async().await;
+    find.assert_async().await;
+    scoped_show.assert_async().await;
+    scoped_builds.assert_async().await;
+}
+
+#[tokio::test]
+async fn snap_show_last_build_without_history_reports_none() {
+    let mut server = mockito::Server::new_async().await;
+    let base = server.url();
+    let snap_body = snap_json(&base, "my-snap", json!("my-snap"), false);
+    let page = completed_page(&base, Vec::new(), 1, 0);
+    let show = server
+        .mock("GET", "/~jdoe/+snap/my-snap")
+        .with_body(snap_body.to_string())
+        .create_async()
+        .await;
+    let completed = server
+        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
+        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()))
+        .with_body(page.to_string())
+        .create_async()
+        .await;
+
+    let client = mock_read_client(&server, false);
+    let result = snap_result(
+        &client,
+        snap(&[
+            "show",
+            "--owner",
+            "jdoe",
+            "--name",
+            "my-snap",
+            "--last-build",
+        ]),
+    )
+    .await
+    .unwrap();
+    for mode in [OutputMode::Rich, OutputMode::Plain] {
+        let text = render(&result, mode, false);
+        assert!(text.contains("Last build: none"), "{mode:?}: {text}");
+    }
+    let json: Value = serde_json::from_str(&render(&result, OutputMode::Json, false)).unwrap();
+    assert_eq!(json["completed_builds"], page);
+    show.assert_async().await;
+    completed.assert_async().await;
+}
+
+#[test]
+fn snap_cli_rejects_invalid_path_segments() {
+    for bad in ["", "  ", ".", "..", "a/b", "a?b", "a#b"] {
+        let err = Cli::try_parse_from([
+            "lpcli",
+            "snap",
+            "show",
+            "--owner",
+            "jdoe",
+            "--name",
+            "my-snap",
+            "--project",
+            bad,
+        ])
+        .and_then(|cli| validate_cli(&cli))
+        .unwrap_err();
+        assert_eq!(err.exit_code(), 2, "--project {bad:?}: {err}");
+
+        let err = Cli::try_parse_from(["lpcli", "snap", "find", "--owner", bad])
+            .and_then(|cli| validate_cli(&cli))
+            .unwrap_err();
+        assert_eq!(err.exit_code(), 2, "--owner {bad:?}: {err}");
+
+        let err = Cli::try_parse_from([
+            "lpcli",
+            "snap",
+            "completed-builds",
+            "--owner",
+            "jdoe",
+            "--name",
+            bad,
+        ])
+        .and_then(|cli| validate_cli(&cli))
+        .unwrap_err();
+        assert_eq!(err.exit_code(), 2, "--name {bad:?}: {err}");
+    }
 }
 
 // ---------------------------------------------------------------------------

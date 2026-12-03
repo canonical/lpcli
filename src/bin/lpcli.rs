@@ -37,7 +37,7 @@ use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use display::Display;
 use output::{
     Block, ColorChoice, Column, CommentAttachment, CommentDate, CommentEntry, Level, Noun, Output,
-    OutputMode, ProgressChoice, Records, Report, Span, TimestampPrecision,
+    OutputMode, ProgressChoice, Records, Report, Span, TimestampPrecision, format_timestamp_str,
 };
 use ubuntu_info_rust::{Architecture, Pocket, SeriesInfo};
 
@@ -2386,6 +2386,12 @@ enum SnapCommand {
         /// Snap recipe name.
         #[arg(short, long)]
         name: String,
+        /// Project the recipe belongs to (for project-scoped recipes).
+        #[arg(long)]
+        project: Option<String>,
+        /// Also report the most recent completed build (one extra request).
+        #[arg(long)]
+        last_build: bool,
     },
     /// Find snap recipes owned by a person.
     Find {
@@ -2401,6 +2407,27 @@ enum SnapCommand {
         /// Snap recipe name.
         #[arg(short, long)]
         name: String,
+        /// Project the recipe belongs to (for project-scoped recipes).
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// List recent completed builds for a snap recipe.
+    ///
+    /// Shows when the recipe last built and whether the builds succeeded, so
+    /// a recipe that no longer builds is distinguishable from a live one.
+    CompletedBuilds {
+        /// Owner Launchpad name (without ~).
+        #[arg(short, long)]
+        owner: String,
+        /// Snap recipe name.
+        #[arg(short, long)]
+        name: String,
+        /// Project the recipe belongs to (for project-scoped recipes).
+        #[arg(long)]
+        project: Option<String>,
+        /// Maximum number of recent completed builds to return (default: 30).
+        #[arg(short, long, default_value = "30", value_parser = parse_positive_u32_limit)]
+        limit: u32,
     },
     /// Request new builds for a snap recipe.
     RequestBuilds {
@@ -2410,6 +2437,9 @@ enum SnapCommand {
         /// Snap recipe name.
         #[arg(short, long)]
         name: String,
+        /// Project the recipe belongs to (for project-scoped recipes).
+        #[arg(long)]
+        project: Option<String>,
         /// Pocket (default: "Release").
         #[arg(short, long, default_value = "Release", value_parser = parse_pocket)]
         pocket: Pocket,
@@ -3065,10 +3095,63 @@ fn validate_cli(cli: &Cli) -> Result<(), clap::Error> {
                 validate_optional_series_for_distro(distro, series.as_deref())
             }
         },
+        Command::Snap(cmd) => validate_snap_command(cmd),
         _ => Ok(()),
     };
 
     result.map_err(|msg| clap::Error::raw(clap::error::ErrorKind::InvalidValue, msg))
+}
+
+fn validate_snap_segment(flag: &str, value: &str) -> Result<(), String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed != value
+        || matches!(value, "." | "..")
+        || value.contains(['/', '\\', '?', '#'])
+        || value.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "{flag} must be a single non-empty Launchpad path segment"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_snap_command(cmd: &SnapCommand) -> Result<(), String> {
+    let (owner, name, project) = match cmd {
+        SnapCommand::Show {
+            owner,
+            name,
+            project,
+            ..
+        }
+        | SnapCommand::Builds {
+            owner,
+            name,
+            project,
+        }
+        | SnapCommand::CompletedBuilds {
+            owner,
+            name,
+            project,
+            ..
+        }
+        | SnapCommand::RequestBuilds {
+            owner,
+            name,
+            project,
+            ..
+        } => (owner.as_str(), Some(name.as_str()), project.as_deref()),
+        SnapCommand::Find { owner } => (owner.as_str(), None, None),
+    };
+    validate_snap_segment("--owner", owner)?;
+    if let Some(name) = name {
+        validate_snap_segment("--name", name)?;
+    }
+    if let Some(project) = project {
+        validate_snap_segment("--project", project)?;
+    }
+    Ok(())
 }
 
 fn resolve_command_output(
@@ -3499,7 +3582,10 @@ fn supports_public_reads(command: &Command) -> bool {
             | Command::Question(_)
             | Command::Translation(_)
             | Command::Snap(
-                SnapCommand::Show { .. } | SnapCommand::Find { .. } | SnapCommand::Builds { .. }
+                SnapCommand::Show { .. }
+                    | SnapCommand::Find { .. }
+                    | SnapCommand::Builds { .. }
+                    | SnapCommand::CompletedBuilds { .. }
             )
             | Command::Queue(
                 QueueCommand::Search { .. }

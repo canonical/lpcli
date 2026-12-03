@@ -1176,6 +1176,15 @@ pub struct JsonRenderer {
 /// and lpcli-defined wrappers are retained; unknown attributes are omitted.
 pub fn select_fields(value: &serde_json::Value, fields: &[String]) -> serde_json::Value {
     fn is_entry(map: &serde_json::Map<String, serde_json::Value>) -> bool {
+        // A Launchpad collection page also carries `resource_type_link`, so
+        // keying off that alone would strip a page down to an empty object.
+        // Pages are identified by their `entries` member and are traversed
+        // like lpcli-defined wrappers.
+        if !map.contains_key("self_link")
+            && map.get("entries").is_some_and(serde_json::Value::is_array)
+        {
+            return false;
+        }
         map.contains_key("self_link") || map.contains_key("resource_type_link")
     }
     match value {
@@ -3286,5 +3295,49 @@ pub(crate) mod tests {
             assert_eq!(line.split('\t').count(), columns, "{line:?}");
         }
         assert!(!rendered.contains('\u{1b}'));
+    }
+
+    /// A page resource also carries `resource_type_link`; `--fields` must
+    /// still traverse it instead of stripping the whole page to `{}`.
+    #[test]
+    fn select_fields_traverses_collection_pages() {
+        let page = serde_json::json!({
+            "entries": [
+                {"self_link": "https://example.test/1", "datebuilt": "2024-03-06T16:44:25Z", "title": "amd64"},
+                {"self_link": "https://example.test/2", "datebuilt": "2024-03-05T10:00:00Z", "title": "arm64"},
+            ],
+            "next_collection_link": "https://example.test/?ws.start=2",
+            "resource_type_link": "https://example.test/#snap_build-page-resource",
+            "start": 0,
+            "total_size": 2,
+        });
+        let fields = vec!["datebuilt".to_string()];
+        let selected = select_fields(&page, &fields);
+        assert_eq!(
+            selected,
+            serde_json::json!({
+                "entries": [
+                    {"datebuilt": "2024-03-06T16:44:25Z"},
+                    {"datebuilt": "2024-03-05T10:00:00Z"},
+                ],
+                "next_collection_link": "https://example.test/?ws.start=2",
+                "resource_type_link": "https://example.test/#snap_build-page-resource",
+                "start": 0,
+                "total_size": 2,
+            })
+        );
+    }
+
+    #[test]
+    fn select_fields_still_filters_entry_with_entries_attribute() {
+        let entry = serde_json::json!({
+            "self_link": "https://example.test/entry/1",
+            "name": "keep-me",
+            "entries": ["extra"],
+            "ignored": "drop-me",
+        });
+        let fields = vec!["name".to_string()];
+        let selected = select_fields(&entry, &fields);
+        assert_eq!(selected, serde_json::json!({"name": "keep-me"}));
     }
 }

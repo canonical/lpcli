@@ -2024,6 +2024,7 @@ mod tests {
             "+1",
             "1.5",
             "١٢",
+            "１２",
             "12 seconds",
             "not a date",
             "Sun, 32 Nov 1994 08:49:37 GMT",
@@ -2037,6 +2038,11 @@ mod tests {
         headers.insert(
             RETRY_AFTER,
             reqwest::header::HeaderValue::from_bytes(b"\xff").unwrap(),
+        );
+        assert_eq!(parse_retry_after_header(&headers, date()), None);
+        headers.insert(
+            RETRY_AFTER,
+            reqwest::header::HeaderValue::from_bytes("１２".as_bytes()).unwrap(),
         );
         assert_eq!(parse_retry_after_header(&headers, date()), None);
     }
