@@ -557,8 +557,9 @@ lpcli bug mark-duplicate --bug-id 123456 --duplicate-of 654321
 lpcli bug unmark-duplicate --bug-id 123456
 
 # Change the status of a bug task (--target is the name shown by 'lpcli bug tasks';
-# status values are kebab-case: new, confirmed, triaged, in-progress,
-# fix-committed, fix-released, invalid, wont-fix, opinion, expired)
+# status values are kebab-case: new, incomplete, confirmed, triaged, in-progress,
+# deferred, fix-committed, fix-released, invalid, wont-fix, opinion, expired,
+# does-not-exist)
 lpcli bug set-status --bug-id 123456 --target curl \
     --series noble --status in-progress
 
@@ -905,6 +906,16 @@ lpcli snap find --owner my-username
 
 # List pending builds for a snap recipe
 lpcli snap builds --owner my-username --name my-snap
+
+# Show when a recipe last built and whether it succeeded (most recent first)
+lpcli snap completed-builds --owner my-username --name my-snap --limit 5
+
+# Show a recipe together with its last completed build
+lpcli snap show --owner my-username --name my-snap --last-build
+
+# Address a recipe that belongs to a project (~owner/project/+snap/name).
+# Only needed to disambiguate: otherwise the project is resolved automatically.
+lpcli snap completed-builds --owner my-team --name my-snap --project my-project
 
 # Request new builds for a snap recipe
 lpcli snap request-builds --owner my-username --name my-snap

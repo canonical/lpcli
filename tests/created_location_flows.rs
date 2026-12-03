@@ -86,8 +86,11 @@ async fn request_snap_builds_follows_location_and_returns_build_request() {
     let client = LaunchpadClient::new(None).with_base_url(server.url());
     let req = snaps::request_snap_builds(
         &client,
-        "jdoe",
-        "my-snap",
+        &snaps::SnapRef {
+            owner: "jdoe",
+            project: None,
+            name: "my-snap",
+        },
         "https://api.launchpad.net/devel/ubuntu/+archive/primary",
         "Release",
     )

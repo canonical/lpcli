@@ -149,6 +149,7 @@ retry only the parts that failed.
 | Mark a bug as a duplicate | `lpcli bug mark-duplicate --bug-id 123456 --duplicate-of 654321` |
 | Remove a duplicate marker | `lpcli bug unmark-duplicate --bug-id 123456` |
 | Set bug task status | `lpcli bug set-status --bug-id 123456 --target curl --series noble --status in-progress` |
+| Set status using Launchpad's spelling | `lpcli bug set-status --bug-id 123456 --target curl --series noble --status "In Progress"` |
 | Set status on multiple series | `lpcli bug set-status --bug-id 123456 --target curl --many-series "noble, jammy" --status fix-released` |
 | Set status on all series | `lpcli bug set-status --bug-id 123456 --target curl --all-series --status fix-released` |
 | Set status on multiple targets | `lpcli bug set-status --bug-id 123456 --many-targets "rust-alacritty, rust-eza" --all-series --status fix-released` |
@@ -177,6 +178,18 @@ retry only the parts that failed.
 | Remove multiple tags | `lpcli bug tag --bug-id 123456 --remove-many-tags "regression, oem"` |
 | Remove all tags | `lpcli bug tag --bug-id 123456 --remove-all-tags` |
 | Replace all tags | `lpcli bug tag --bug-id 123456 --remove-all-tags --add-many-tags "new-tag-1, new-tag-2"` |
+
+For `bug set-status`, `bug add-task`, and `bug search`, `--status` is
+case-insensitive and accepts both kebab-case and Launchpad's display spelling
+(so `in-progress`, `In-Progress`, and `In Progress` all select the same status;
+likewise `won't fix` and `wont-fix`). `bug set-status` and `bug add-task` accept
+all 13 writable bug-task statuses (`new`, `incomplete`, `confirmed`, `triaged`,
+`in-progress`, `deferred`, `fix-committed`, `fix-released`, `invalid`,
+`wont-fix`, `opinion`, `expired`, `does-not-exist`); `bug search --status`
+(repeatable or comma-separated) additionally accepts Launchpad's two
+search-only filters `incomplete-with-response` (`Incomplete (with response)`)
+and `incomplete-without-response` (`Incomplete (without response)`). Invalid or
+unwritable values are rejected locally as usage errors (exit code 2).
 
 ### People & Teams
 
@@ -285,9 +298,37 @@ retry only the parts that failed.
 | Action | Command |
 |--------|---------|
 | Show a snap recipe | `lpcli snap show --owner my-username --name my-snap` |
+| Show a recipe with its last completed build | `lpcli snap show --owner my-username --name my-snap --last-build` |
 | Find snap recipes | `lpcli snap find --owner my-username` |
-| List builds | `lpcli snap builds --owner my-username --name my-snap` |
+| List pending builds | `lpcli snap builds --owner my-username --name my-snap` |
+| When did a recipe last build, and did it succeed? | `lpcli snap completed-builds --owner my-username --name my-snap` |
+| Check whether a recipe is still building (recent history) | `lpcli snap completed-builds --owner my-username --name my-snap --limit 5` |
+| Read a project-scoped recipe | `lpcli snap show --owner my-team --name my-snap --project my-project` |
 | Request builds | `lpcli snap request-builds --owner my-username --name my-snap` |
+
+A recipe that belongs to a project lives at `~owner/project/+snap/name`; every
+snap command above accepts `--project` for those. It is only needed to choose
+between projects: when the owner-level path does not exist, lpcli resolves the
+project from the owner's recipe list automatically, so plain `--owner`/`--name`
+works for a project-scoped recipe too. If two projects of one owner use the same
+recipe name, the command fails with exit code 2 and lists the candidate web
+links instead of guessing; rerun with `--project`.
+
+To learn a recipe's project name, `lpcli --format json snap find --owner my-team`
+and read the entry's `self_link` (or `web_link`): the segment between `~owner`
+and `+snap` is the project. `snap find`'s table output does not show it.
+
+`snap completed-builds` prints Launchpad's result page unchanged, newest
+`datebuilt` first, `--limit` default 30. Read `entries[].datebuilt` (an RFC 3339
+timestamp for when the build finished), `entries[].buildstate` (`Successfully
+built`, `Failed to build`, ...), `entries[].store_upload_status` (`Uploaded`,
+...), `entries[].arch_tag`. Entries are per architecture: one push produces one
+entry per target, so `entries[0]` speaks only for that arch — read a few
+(`--limit 5`) before concluding a recipe stopped building. A recipe that never
+built returns an empty `entries` list, not an error. `snap show --last-build`
+prints exactly two members: the recipe under `snap`, and a collection page with
+at most one entry under `completed_builds` (`entries` is empty when the recipe
+has never completed a build).
 
 ### Package Upload Queues
 

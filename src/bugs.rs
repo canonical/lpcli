@@ -113,10 +113,13 @@ pub enum BugTaskStatus {
     Triaged,
     #[serde(rename = "In Progress")]
     InProgress,
+    Deferred,
     #[serde(rename = "Fix Committed")]
     FixCommitted,
     #[serde(rename = "Fix Released")]
     FixReleased,
+    #[serde(rename = "Does Not Exist")]
+    DoesNotExist,
     Unknown,
 }
 
@@ -132,8 +135,10 @@ impl std::fmt::Display for BugTaskStatus {
             Self::Confirmed => "Confirmed",
             Self::Triaged => "Triaged",
             Self::InProgress => "In Progress",
+            Self::Deferred => "Deferred",
             Self::FixCommitted => "Fix Committed",
             Self::FixReleased => "Fix Released",
+            Self::DoesNotExist => "Does Not Exist",
             Self::Unknown => "Unknown",
         };
         write!(f, "{s}")
@@ -416,11 +421,18 @@ fn search_tasks_url(
         format!("/{}?ws.op=searchTasks", urlenc(target))
     };
     let mut query = base;
-    if !params.statuses.is_empty() {
-        for status in params.statuses {
-            query.push_str(&format!("&status={}", urlenc(status)));
-        }
-    } else if let Some(status) = params.status {
+    let mut wrote_statuses = false;
+    for status in params
+        .statuses
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        query.push_str(&format!("&status={}", urlenc(status)));
+        wrote_statuses = true;
+    }
+    if !wrote_statuses && let Some(status) = params.status.map(str::trim).filter(|s| !s.is_empty())
+    {
         query.push_str(&format!("&status={}", urlenc(status)));
     }
     if let Some(importance) = params.importance {
@@ -3364,9 +3376,52 @@ mod tests {
     #[test]
     fn bug_task_status_display() {
         assert_eq!(BugTaskStatus::New.to_string(), "New");
+        assert_eq!(BugTaskStatus::Incomplete.to_string(), "Incomplete");
+        assert_eq!(BugTaskStatus::Deferred.to_string(), "Deferred");
         assert_eq!(BugTaskStatus::FixReleased.to_string(), "Fix Released");
         assert_eq!(BugTaskStatus::WontFix.to_string(), "Won't Fix");
         assert_eq!(BugTaskStatus::InProgress.to_string(), "In Progress");
+        assert_eq!(BugTaskStatus::DoesNotExist.to_string(), "Does Not Exist");
+        assert_eq!(BugTaskStatus::Unknown.to_string(), "Unknown");
+    }
+
+    /// Every `bug_task` status Launchpad defines in its WADL round-trips
+    /// through its API spelling, while `searchTasks`-only pseudo-statuses
+    /// (`Incomplete (with response)`, `Incomplete (without response)`) are not
+    /// valid `bug_task` values.
+    #[test]
+    fn bug_task_status_serde_round_trip() {
+        let statuses = [
+            BugTaskStatus::New,
+            BugTaskStatus::Incomplete,
+            BugTaskStatus::Opinion,
+            BugTaskStatus::Invalid,
+            BugTaskStatus::WontFix,
+            BugTaskStatus::Expired,
+            BugTaskStatus::Confirmed,
+            BugTaskStatus::Triaged,
+            BugTaskStatus::InProgress,
+            BugTaskStatus::Deferred,
+            BugTaskStatus::FixCommitted,
+            BugTaskStatus::FixReleased,
+            BugTaskStatus::DoesNotExist,
+            BugTaskStatus::Unknown,
+        ];
+        for status in statuses {
+            let json = serde_json::to_string(&status).unwrap();
+            assert_eq!(json, format!(r#""{status}""#));
+            let parsed: BugTaskStatus = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, status);
+        }
+        for search_only in [
+            r#""Incomplete (with response)""#,
+            r#""Incomplete (without response)""#,
+        ] {
+            assert!(
+                serde_json::from_str::<BugTaskStatus>(search_only).is_err(),
+                "{search_only} is search-only and must not deserialize as BugTaskStatus"
+            );
+        }
     }
 
     #[test]
@@ -3509,6 +3564,28 @@ mod tests {
         };
         let url = search_tasks_url(&client, "ubuntu", &single);
         assert!(url.contains("&status=Confirmed"), "url: {url}");
+
+        // Empty or whitespace-only `statuses` entries are skipped and fall
+        // back to `status` when none remain; leading/trailing whitespace is trimmed.
+        let blanks = ["", "   "];
+        let fallback = BugSearchParams {
+            status: Some(" Confirmed "),
+            statuses: &blanks,
+            ..Default::default()
+        };
+        let url = search_tasks_url(&client, "ubuntu", &fallback);
+        assert!(url.contains("&status=Confirmed"), "url: {url}");
+        assert!(!url.contains("&status=&"), "url: {url}");
+
+        let mixed = ["", " Triaged ", "  "];
+        let trimmed = BugSearchParams {
+            status: Some("New"),
+            statuses: &mixed,
+            ..Default::default()
+        };
+        let url = search_tasks_url(&client, "ubuntu", &trimmed);
+        assert!(url.ends_with("&status=Triaged"), "url: {url}");
+        assert!(!url.contains("New"), "url: {url}");
     }
 
     #[test]

@@ -1307,7 +1307,13 @@ pub(crate) async fn bug_outcome(
             keyword,
             limit,
         } => {
-            let statuses: Vec<String> = status.iter().map(ToString::to_string).collect();
+            let mut statuses: Vec<String> = Vec::new();
+            for item in &status {
+                let display = item.to_string();
+                if !statuses.contains(&display) {
+                    statuses.push(display);
+                }
+            }
             let status_refs: Vec<&str> = statuses.iter().map(String::as_str).collect();
             let params = BugSearchParams {
                 statuses: &status_refs,
