@@ -120,10 +120,6 @@ pub enum BugTaskStatus {
     FixReleased,
     #[serde(rename = "Does Not Exist")]
     DoesNotExist,
-    #[serde(rename = "Incomplete (with response)")]
-    IncompleteWithResponse,
-    #[serde(rename = "Incomplete (without response)")]
-    IncompleteWithoutResponse,
     Unknown,
 }
 
@@ -143,8 +139,6 @@ impl std::fmt::Display for BugTaskStatus {
             Self::FixCommitted => "Fix Committed",
             Self::FixReleased => "Fix Released",
             Self::DoesNotExist => "Does Not Exist",
-            Self::IncompleteWithResponse => "Incomplete (with response)",
-            Self::IncompleteWithoutResponse => "Incomplete (without response)",
             Self::Unknown => "Unknown",
         };
         write!(f, "{s}")
@@ -3369,19 +3363,13 @@ mod tests {
         assert_eq!(BugTaskStatus::WontFix.to_string(), "Won't Fix");
         assert_eq!(BugTaskStatus::InProgress.to_string(), "In Progress");
         assert_eq!(BugTaskStatus::DoesNotExist.to_string(), "Does Not Exist");
-        assert_eq!(
-            BugTaskStatus::IncompleteWithResponse.to_string(),
-            "Incomplete (with response)"
-        );
-        assert_eq!(
-            BugTaskStatus::IncompleteWithoutResponse.to_string(),
-            "Incomplete (without response)"
-        );
+        assert_eq!(BugTaskStatus::Unknown.to_string(), "Unknown");
     }
 
-    /// Every status Launchpad accepts round-trips through its API spelling,
-    /// including the remote-tracker states that only appear on tasks linked
-    /// to an external bug tracker.
+    /// Every `bug_task` status Launchpad defines in its WADL round-trips
+    /// through its API spelling, while `searchTasks`-only pseudo-statuses
+    /// (`Incomplete (with response)`, `Incomplete (without response)`) are not
+    /// valid `bug_task` values.
     #[test]
     fn bug_task_status_serde_round_trip() {
         let statuses = [
@@ -3398,14 +3386,22 @@ mod tests {
             BugTaskStatus::FixCommitted,
             BugTaskStatus::FixReleased,
             BugTaskStatus::DoesNotExist,
-            BugTaskStatus::IncompleteWithResponse,
-            BugTaskStatus::IncompleteWithoutResponse,
+            BugTaskStatus::Unknown,
         ];
         for status in statuses {
             let json = serde_json::to_string(&status).unwrap();
             assert_eq!(json, format!(r#""{status}""#));
             let parsed: BugTaskStatus = serde_json::from_str(&json).unwrap();
             assert_eq!(parsed, status);
+        }
+        for search_only in [
+            r#""Incomplete (with response)""#,
+            r#""Incomplete (without response)""#,
+        ] {
+            assert!(
+                serde_json::from_str::<BugTaskStatus>(search_only).is_err(),
+                "{search_only} is search-only and must not deserialize as BugTaskStatus"
+            );
         }
     }
 
