@@ -714,6 +714,97 @@ impl From<BugTaskStatus> for bugs::BugTaskStatus {
     }
 }
 
+/// Bug task status filters accepted by `lpcli bug search`.
+///
+/// Covers all 15 values accepted by Launchpad's `searchTasks` API: the 13
+/// writable [`BugTaskStatus`] states plus the two search-only filters
+/// (`incomplete-with-response` and `incomplete-without-response`).
+#[derive(Clone, Debug, Copy, PartialEq, Eq, ValueEnum)]
+enum BugSearchStatus {
+    New,
+    Incomplete,
+    Confirmed,
+    Triaged,
+    #[value(alias = "in progress")]
+    InProgress,
+    Deferred,
+    #[value(alias = "fix committed")]
+    FixCommitted,
+    #[value(alias = "fix released")]
+    FixReleased,
+    Invalid,
+    #[value(alias = "won't fix", alias = "wont fix")]
+    WontFix,
+    Opinion,
+    Expired,
+    #[value(alias = "does not exist")]
+    DoesNotExist,
+    #[value(
+        alias = "incomplete (with response)",
+        alias = "incomplete with response"
+    )]
+    IncompleteWithResponse,
+    #[value(
+        alias = "incomplete (without response)",
+        alias = "incomplete without response"
+    )]
+    IncompleteWithoutResponse,
+}
+
+impl std::fmt::Display for BugSearchStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::New => write!(f, "{}", bugs::BugTaskStatus::New),
+            Self::Incomplete => write!(f, "{}", bugs::BugTaskStatus::Incomplete),
+            Self::Confirmed => write!(f, "{}", bugs::BugTaskStatus::Confirmed),
+            Self::Triaged => write!(f, "{}", bugs::BugTaskStatus::Triaged),
+            Self::InProgress => write!(f, "{}", bugs::BugTaskStatus::InProgress),
+            Self::Deferred => write!(f, "{}", bugs::BugTaskStatus::Deferred),
+            Self::FixCommitted => write!(f, "{}", bugs::BugTaskStatus::FixCommitted),
+            Self::FixReleased => write!(f, "{}", bugs::BugTaskStatus::FixReleased),
+            Self::Invalid => write!(f, "{}", bugs::BugTaskStatus::Invalid),
+            Self::WontFix => write!(f, "{}", bugs::BugTaskStatus::WontFix),
+            Self::Opinion => write!(f, "{}", bugs::BugTaskStatus::Opinion),
+            Self::Expired => write!(f, "{}", bugs::BugTaskStatus::Expired),
+            Self::DoesNotExist => write!(f, "{}", bugs::BugTaskStatus::DoesNotExist),
+            Self::IncompleteWithResponse => write!(f, "Incomplete (with response)"),
+            Self::IncompleteWithoutResponse => write!(f, "Incomplete (without response)"),
+        }
+    }
+}
+
+/// Clap value parser for [`BugSearchStatus`] that trims whitespace around
+/// comma-separated items (e.g. `"confirmed, in-progress"`).
+#[derive(Clone, Debug, Default)]
+struct TrimmedBugSearchStatusParser;
+
+impl clap::builder::TypedValueParser for TrimmedBugSearchStatusParser {
+    type Value = BugSearchStatus;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<Self::Value, clap::Error> {
+        let inner = clap::builder::EnumValueParser::<BugSearchStatus>::new();
+        match value.to_str() {
+            Some(text) => inner.parse_ref(cmd, arg, std::ffi::OsStr::new(text.trim())),
+            None => inner.parse_ref(cmd, arg, value),
+        }
+    }
+
+    fn possible_values(
+        &self,
+    ) -> Option<Box<dyn Iterator<Item = clap::builder::PossibleValue> + '_>> {
+        clap::builder::EnumValueParser::<BugSearchStatus>::new()
+            .possible_values()
+            .map(|iter| {
+                Box::new(iter.collect::<Vec<_>>().into_iter()) as Box<dyn Iterator<Item = _>>
+            })
+    }
+}
+
 #[derive(Clone, Debug, Copy, ValueEnum)]
 enum BugTaskImportance {
     Undecided,
@@ -777,9 +868,18 @@ enum BugCommand {
         /// Project or distribution name (e.g. "ubuntu", "launchpad").
         #[arg(short, long, default_value = "ubuntu")]
         target: String,
-        /// Filter by status (e.g. "New", "Confirmed", "Fix Released").
-        #[arg(short, long)]
-        status: Option<String>,
+        /// Filter by status (e.g. "new", "confirmed", "in-progress",
+        /// "incomplete-with-response"; Launchpad's display spelling such as
+        /// "In Progress" is also accepted). Repeat the option or pass a
+        /// comma-separated list to match any of several statuses.
+        #[arg(
+            short,
+            long,
+            value_delimiter = ',',
+            ignore_case = true,
+            value_parser = TrimmedBugSearchStatusParser
+        )]
+        status: Vec<BugSearchStatus>,
         /// Filter by importance (e.g. "Critical", "High").
         #[arg(short, long)]
         importance: Option<String>,

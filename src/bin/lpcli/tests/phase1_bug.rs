@@ -683,6 +683,46 @@ async fn search_json_is_the_launchpad_page_through_dispatch() {
 }
 
 #[tokio::test]
+async fn search_dispatches_repeated_and_search_only_statuses_without_duplicates() {
+    let mut server = isolated_mock_server().await;
+    let base = server.url();
+    let page = serde_json::json!({
+        "total_size": 1,
+        "start": 0,
+        "entries": [task_json(&base, None, "Confirmed")],
+    });
+    let mock = server
+        .mock("GET", "/ubuntu")
+        .match_query(mockito::Matcher::Regex(
+            r"^ws\.op=searchTasks&status=Confirmed&status=In\+Progress&status=Incomplete\+%28with\+response%29&ws\.size=25$"
+                .into(),
+        ))
+        .with_body(page.to_string())
+        .create_async()
+        .await;
+    let outcome = run(
+        &server,
+        &[
+            "lpcli",
+            "bug",
+            "search",
+            "--status",
+            "confirmed, in-progress",
+            "--status",
+            "Confirmed",
+            "--status",
+            "incomplete-with-response",
+        ],
+    )
+    .await
+    .unwrap();
+    let rendered: serde_json::Value =
+        serde_json::from_str(&render(&outcome, OutputMode::Json, false)).unwrap();
+    assert_eq!(rendered, page);
+    mock.assert_async().await;
+}
+
+#[tokio::test]
 async fn remote_bug_trackers_json_through_dispatch() {
     let mut server = isolated_mock_server().await;
     let base = server.url();

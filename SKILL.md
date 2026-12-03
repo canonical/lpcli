@@ -139,6 +139,7 @@ retry only the parts that failed.
 | Search bugs by keyword | `lpcli bug search --target ubuntu --keyword "kernel panic" --limit 20` |
 | Search bugs by tag | `lpcli bug search --target ubuntu --tag "regression-update" --limit 10` |
 | Search bugs by importance | `lpcli bug search --target ubuntu --importance "Critical" --limit 10` |
+| Search bugs in several statuses | `lpcli bug search --target ubuntu --package input-remapper --status confirmed --status in-progress` (or `--status "confirmed,in-progress"`) |
 | Add a comment | `lpcli bug add-comment --bug-id 123456 --message "Reproduced on noble."` or `--message-file ./reply.txt` (`-` reads stdin) |
 | List comments | `lpcli bug comments --bug-id 123456` |
 | Find a comment index | `lpcli --format json bug comments --bug-id 123456`; the JSON's `lpcli.comment_indexes` array lists them |
@@ -178,17 +179,17 @@ retry only the parts that failed.
 | Remove all tags | `lpcli bug tag --bug-id 123456 --remove-all-tags` |
 | Replace all tags | `lpcli bug tag --bug-id 123456 --remove-all-tags --add-many-tags "new-tag-1, new-tag-2"` |
 
-For `bug set-status` and `bug add-task`, `--status` is case-insensitive and
-accepts both kebab-case and Launchpad's display spelling (so `in-progress`,
-`In-Progress`, and `In Progress` all select the same status; likewise
-`won't fix` and `wont-fix`). All 13 writable bug-task statuses are accepted
-(`new`, `incomplete`, `confirmed`, `triaged`, `in-progress`, `deferred`,
-`fix-committed`, `fix-released`, `invalid`, `wont-fix`, `opinion`, `expired`,
-`does-not-exist`); search-only filters (`Incomplete (with response)`,
-`Incomplete (without response)`) and `Unknown` cannot be set on a task and are
-rejected locally as usage errors (exit code 2). (`bug search --status` still
-forwards a raw string and expects Launchpad's exact capitalization, e.g.
-`"In Progress"`.)
+For `bug set-status`, `bug add-task`, and `bug search`, `--status` is
+case-insensitive and accepts both kebab-case and Launchpad's display spelling
+(so `in-progress`, `In-Progress`, and `In Progress` all select the same status;
+likewise `won't fix` and `wont-fix`). `bug set-status` and `bug add-task` accept
+all 13 writable bug-task statuses (`new`, `incomplete`, `confirmed`, `triaged`,
+`in-progress`, `deferred`, `fix-committed`, `fix-released`, `invalid`,
+`wont-fix`, `opinion`, `expired`, `does-not-exist`); `bug search --status`
+(repeatable or comma-separated) additionally accepts Launchpad's two
+search-only filters `incomplete-with-response` (`Incomplete (with response)`)
+and `incomplete-without-response` (`Incomplete (without response)`). Invalid or
+unwritable values are rejected locally as usage errors (exit code 2).
 
 ### People & Teams
 

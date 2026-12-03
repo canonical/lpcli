@@ -5321,6 +5321,116 @@ fn cli_bug_watches_and_tasks_short_bug_id_flags() {
 }
 
 // -----------------------------------------------------------------------
+// bug search
+// -----------------------------------------------------------------------
+
+/// `bug search --status` is repeatable, accepts comma-separated lists with
+/// optional whitespace around commas, matches case-insensitively with
+/// Launchpad display spellings, and accepts the two search-only filters.
+#[test]
+fn cli_bug_search_accepts_repeated_and_comma_separated_statuses() {
+    fn display(statuses: &[BugSearchStatus]) -> Vec<String> {
+        statuses.iter().map(ToString::to_string).collect()
+    }
+
+    let repeated = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "search",
+        "--status",
+        "confirmed",
+        "--status",
+        "in-progress",
+    ])
+    .unwrap();
+    let Command::Bug(BugCommand::Search { status, .. }) = repeated.command else {
+        panic!("expected search");
+    };
+    assert_eq!(display(&status), ["Confirmed", "In Progress"]);
+
+    let comma_with_spaces = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "search",
+        "--status",
+        "new, confirmed, In Progress, Won't Fix",
+    ])
+    .unwrap();
+    let Command::Bug(BugCommand::Search { status, .. }) = comma_with_spaces.command else {
+        panic!("expected search");
+    };
+    assert_eq!(
+        display(&status),
+        ["New", "Confirmed", "In Progress", "Won't Fix"]
+    );
+
+    let all_15 = [
+        ("new", "New"),
+        ("incomplete", "Incomplete"),
+        ("opinion", "Opinion"),
+        ("invalid", "Invalid"),
+        ("wont-fix", "Won't Fix"),
+        ("expired", "Expired"),
+        ("confirmed", "Confirmed"),
+        ("triaged", "Triaged"),
+        ("in-progress", "In Progress"),
+        ("deferred", "Deferred"),
+        ("fix-committed", "Fix Committed"),
+        ("fix-released", "Fix Released"),
+        ("does-not-exist", "Does Not Exist"),
+        ("incomplete-with-response", "Incomplete (with response)"),
+        ("Incomplete (with response)", "Incomplete (with response)"),
+        (
+            "incomplete-without-response",
+            "Incomplete (without response)",
+        ),
+        (
+            "Incomplete (without response)",
+            "Incomplete (without response)",
+        ),
+    ];
+    for (input, expected) in all_15 {
+        let parsed = Cli::try_parse_from(["lpcli", "bug", "search", "--status", input])
+            .unwrap_or_else(|e| {
+                panic!("'{input}' must parse for bug search: {e}");
+            });
+        let Command::Bug(BugCommand::Search { status, .. }) = parsed.command else {
+            panic!("expected search");
+        };
+        assert_eq!(display(&status), [expected], "input '{input}'");
+    }
+
+    let unfiltered = Cli::try_parse_from(["lpcli", "bug", "search"]).unwrap();
+    let Command::Bug(BugCommand::Search { status, .. }) = unfiltered.command else {
+        panic!("expected search");
+    };
+    assert!(status.is_empty());
+}
+
+/// An unknown or empty search status is a usage error (exit code 2), not a
+/// Launchpad 400.
+#[test]
+fn cli_bug_search_rejects_unknown_status() {
+    for invalid in [
+        "In-Progressing",
+        "unknown",
+        "Unknown",
+        "",
+        "   ",
+        "confirmed,",
+    ] {
+        let error =
+            Cli::try_parse_from(["lpcli", "bug", "search", "--status", invalid]).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::InvalidValue,
+            "input '{invalid}'"
+        );
+        assert_eq!(error.exit_code(), 2, "input '{invalid}'");
+    }
+}
+
+// -----------------------------------------------------------------------
 // bug status vocabulary
 // -----------------------------------------------------------------------
 

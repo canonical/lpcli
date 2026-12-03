@@ -307,8 +307,16 @@ pub struct BugAttachment {
 /// Parameters for searching bugs.
 #[derive(Debug, Clone, Default)]
 pub struct BugSearchParams<'a> {
-    /// Filter by status (e.g. "New", "Confirmed").
+    /// Filter by a single status (e.g. `"New"`, `"Confirmed"`).
+    ///
+    /// Ignored when [`Self::statuses`] is non-empty.
     pub status: Option<&'a str>,
+    /// Filter by several statuses at once.
+    ///
+    /// When non-empty, each value is sent as its own `status` parameter, so
+    /// Launchpad returns tasks in any of them (for example every open
+    /// status). [`Self::status`] is ignored.
+    pub statuses: &'a [&'a str],
     /// Filter by importance.
     pub importance: Option<&'a str>,
     /// Filter by tag.
@@ -413,7 +421,18 @@ fn search_tasks_url(
         format!("/{}?ws.op=searchTasks", urlenc(target))
     };
     let mut query = base;
-    if let Some(status) = params.status {
+    let mut wrote_statuses = false;
+    for status in params
+        .statuses
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        query.push_str(&format!("&status={}", urlenc(status)));
+        wrote_statuses = true;
+    }
+    if !wrote_statuses && let Some(status) = params.status.map(str::trim).filter(|s| !s.is_empty())
+    {
         query.push_str(&format!("&status={}", urlenc(status)));
     }
     if let Some(importance) = params.importance {
@@ -3516,8 +3535,57 @@ mod tests {
     fn bug_search_params_default() {
         let params = BugSearchParams::default();
         assert!(params.status.is_none());
+        assert!(params.statuses.is_empty());
         assert!(params.importance.is_none());
         assert!(params.limit.is_none());
+    }
+
+    /// Several statuses are sent as repeated `status` parameters, and each one
+    /// is URL-encoded; a single status keeps working through
+    /// [`BugSearchParams::status`].
+    #[test]
+    fn bug_search_url_repeats_statuses() {
+        let client = LaunchpadClient::new(None);
+        let statuses = ["In Progress", "Won't Fix"];
+        let params = BugSearchParams {
+            status: Some("New"),
+            statuses: &statuses,
+            package_name: Some("input-remapper"),
+            ..Default::default()
+        };
+        let url = search_tasks_url(&client, "ubuntu", &params);
+        assert!(url.contains("&status=In+Progress&"), "url: {url}");
+        assert!(url.contains("&status=Won%27t+Fix"), "url: {url}");
+        assert!(!url.contains("status=New"), "statuses must win: {url}");
+
+        let single = BugSearchParams {
+            status: Some("Confirmed"),
+            ..Default::default()
+        };
+        let url = search_tasks_url(&client, "ubuntu", &single);
+        assert!(url.contains("&status=Confirmed"), "url: {url}");
+
+        // Empty or whitespace-only `statuses` entries are skipped and fall
+        // back to `status` when none remain; leading/trailing whitespace is trimmed.
+        let blanks = ["", "   "];
+        let fallback = BugSearchParams {
+            status: Some(" Confirmed "),
+            statuses: &blanks,
+            ..Default::default()
+        };
+        let url = search_tasks_url(&client, "ubuntu", &fallback);
+        assert!(url.contains("&status=Confirmed"), "url: {url}");
+        assert!(!url.contains("&status=&"), "url: {url}");
+
+        let mixed = ["", " Triaged ", "  "];
+        let trimmed = BugSearchParams {
+            status: Some("New"),
+            statuses: &mixed,
+            ..Default::default()
+        };
+        let url = search_tasks_url(&client, "ubuntu", &trimmed);
+        assert!(url.ends_with("&status=Triaged"), "url: {url}");
+        assert!(!url.contains("New"), "url: {url}");
     }
 
     #[test]
