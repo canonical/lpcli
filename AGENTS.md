@@ -42,7 +42,7 @@ access-token coordination are currently implemented on Linux.
 ## Coding Standards
 
 - Follow the idiomatic Rust practices in `rust-instructions.md`.
-- The minimum supported Rust version is 1.97, as declared in `Cargo.toml`.
+- The minimum supported Rust version is 1.97.1, as declared in `Cargo.toml`.
 - Keep changes focused and preserve the library/CLI separation described above.
 - Prefer mature safe OS wrappers over custom FFI. For example, use the `nix` user
   lookup to obtain an owned passwd home-directory path. Document the safety
@@ -135,9 +135,8 @@ cargo test --locked --all-targets --all-features
 cargo test --locked --doc
 ```
 
-CI also checks tracked filenames for ASCII-only names, audits dependencies
-against the RustSec advisory database, and verifies that pull request authors
-have signed the
+CI also checks tracked filenames for ASCII-only names and audits dependencies
+against the RustSec advisory database. Pull request authors must have signed the
 [Canonical Contributor License Agreement (CLA)](https://canonical.com/legal/contributors).
 
 ## Persona and References
