@@ -893,7 +893,8 @@ enum BugCommand {
         /// Keyword search against bug titles and descriptions.
         #[arg(short, long)]
         keyword: Option<String>,
-        /// Filter by assignee Launchpad username (without the leading "~").
+        /// Filter by assignee Launchpad username (with or without the leading
+        /// "~") or API person URL.
         #[arg(short = 'a', long)]
         assignee: Option<String>,
         /// Maximum results to return.
@@ -3042,6 +3043,10 @@ fn validate_cli(cli: &Cli) -> Result<(), clap::Error> {
             | BugCommand::UnlinkRemote { target, series, .. } => {
                 validate_series_for_target(target.as_deref().unwrap_or(""), series.as_deref())
             }
+            BugCommand::Search {
+                assignee: Some(assignee),
+                ..
+            } => validate_bug_search_assignee(assignee),
             BugCommand::Tracker {
                 command:
                     TrackerCommand::Create {
@@ -3231,6 +3236,72 @@ fn validate_snap_command(cmd: &SnapCommand) -> Result<(), String> {
     }
     if let Some(project) = project {
         validate_snap_segment("--project", project)?;
+    }
+    Ok(())
+}
+
+fn validate_bug_search_assignee(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("--assignee must not be empty".into());
+    }
+    if trimmed.contains("://") {
+        let safe = lpcli::download::redact_url_for_display(trimmed);
+        let parsed = url::Url::parse(trimmed)
+            .map_err(|e| format!("invalid --assignee URL '{safe}': {e}"))?;
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(format!(
+                "--assignee URL must not contain credentials: '{safe}'"
+            ));
+        }
+        if parsed.query().is_some() || parsed.fragment().is_some() {
+            return Err(format!(
+                "--assignee URL must not contain a query string or fragment: '{safe}'"
+            ));
+        }
+        let host = parsed.host_str().unwrap_or("");
+        let is_prod_api = parsed.scheme() == "https"
+            && host == "api.launchpad.net"
+            && parsed.port_or_known_default() == Some(443);
+        let is_loopback = matches!(parsed.scheme(), "http" | "https")
+            && matches!(host, "127.0.0.1" | "localhost" | "[::1]");
+        if !is_prod_api && !is_loopback {
+            return Err(format!(
+                "--assignee URL must target https://api.launchpad.net: '{safe}'"
+            ));
+        }
+        let segments: Vec<&str> = parsed
+            .path()
+            .trim_end_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+        let valid_person_path = match segments.as_slice() {
+            [person] | ["devel" | "1.0" | "beta", person] => {
+                person.starts_with('~') && person.len() > 1
+            }
+            _ => false,
+        };
+        if !valid_person_path {
+            return Err(format!(
+                "--assignee URL must point to a Launchpad person resource (e.g. https://api.launchpad.net/devel/~username): '{safe}'"
+            ));
+        }
+        return Ok(());
+    }
+    let username = trimmed.strip_prefix('~').unwrap_or(trimmed);
+    if username.is_empty()
+        || username.starts_with('~')
+        || matches!(username, "." | "..")
+        || username.contains(['/', '\\', '?', '#'])
+        || username
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(
+            "--assignee must be a valid Launchpad username (with or without leading '~') or API person URL"
+                .into(),
+        );
     }
     Ok(())
 }

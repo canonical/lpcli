@@ -383,7 +383,10 @@ pub async fn search_bugs(
 ) -> Result<Vec<BugTask>> {
     // ws.size sets the Launchpad page size, not a total cap.  fetch_page
     // requests exactly one page so the user-supplied limit is honoured.
-    Collection::fetch_page(client, &search_tasks_url(client, target, params)).await
+    let url = search_tasks_url(client, target, params)?;
+    Collection::fetch_page(client, &url)
+        .await
+        .map_err(|err| map_bug_search_error(params.assignee, err))
 }
 
 /// Like [`search_bugs()`], but return the whole result page together with
@@ -398,7 +401,98 @@ pub async fn search_bugs_raw(
     target: &str,
     params: &BugSearchParams<'_>,
 ) -> Result<Raw<Collection<BugTask>>> {
-    Collection::fetch_page_raw(client, &search_tasks_url(client, target, params)).await
+    let url = search_tasks_url(client, target, params)?;
+    Collection::fetch_page_raw(client, &url)
+        .await
+        .map_err(|err| map_bug_search_error(params.assignee, err))
+}
+
+fn sanitize_assignee_for_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains("://") {
+        crate::download::redact_url_for_display(trimmed)
+    } else {
+        crate::error::redact_secrets(&crate::download::sanitize_terminal_fragment(trimmed))
+    }
+}
+
+fn is_person_api_path(path: &str) -> Option<String> {
+    let trimmed = path.trim_end_matches('/');
+    let segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+    let person = match segments.as_slice() {
+        [person] => *person,
+        ["devel" | "1.0" | "beta", person] => *person,
+        _ => return None,
+    };
+    if person.starts_with('~') && person.len() > 1 {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+fn resolve_search_assignee_url(client: &LaunchpadClient, raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(LpError::Usage(
+            "Invalid bug search assignee: must not be empty.".to_string(),
+        ));
+    }
+    let safe = sanitize_assignee_for_display(trimmed);
+    if trimmed.contains("://") {
+        if client
+            .ensure_same_api_origin(trimmed, "assignee URL")
+            .is_err()
+        {
+            return Err(LpError::Usage(format!(
+                "Invalid bug search assignee URL '{safe}': must match the configured Launchpad API origin with no embedded credentials."
+            )));
+        }
+        let mut parsed = url::Url::parse(trimmed)
+            .map_err(|_| LpError::Usage(format!("Invalid bug search assignee URL '{safe}'.")))?;
+        if parsed.query().is_some() || parsed.fragment().is_some() {
+            return Err(LpError::Usage(format!(
+                "Invalid bug search assignee URL '{safe}': must not contain a query string or fragment."
+            )));
+        }
+        let Some(clean_path) = is_person_api_path(parsed.path()) else {
+            return Err(LpError::Usage(format!(
+                "Invalid bug search assignee URL '{safe}': expected a Launchpad person URL (e.g. \"https://api.launchpad.net/devel/~username\")."
+            )));
+        };
+        parsed.set_path(&clean_path);
+        return Ok(parsed.to_string());
+    }
+    let username = trimmed.strip_prefix('~').unwrap_or(trimmed);
+    if username.is_empty()
+        || username.starts_with('~')
+        || matches!(username, "." | "..")
+        || username.contains(['/', '\\', '?', '#'])
+        || username
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(LpError::Usage(format!(
+            "Invalid bug search assignee '{safe}': expected a Launchpad username (with or without leading '~') or API person URL."
+        )));
+    }
+    Ok(client.url(&format!("/~{}", urlenc(username))))
+}
+
+fn map_bug_search_error(assignee: Option<&str>, err: LpError) -> LpError {
+    match &err {
+        LpError::Api {
+            status: 400,
+            message,
+        } if message.contains("assignee: No such object") => {
+            let label = assignee
+                .map(sanitize_assignee_for_display)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "unknown".to_string());
+            LpError::LocalNotFound(format!("Launchpad assignee '{label}' does not exist."))
+        }
+        _ => err,
+    }
 }
 
 /// Build the `searchTasks` URL shared by [`search_bugs()`] and
@@ -407,7 +501,7 @@ fn search_tasks_url(
     client: &LaunchpadClient,
     target: &str,
     params: &BugSearchParams<'_>,
-) -> String {
+) -> Result<String> {
     // Build the base path.  When a package name is provided we target the
     // distribution source package (`/{distro}/+source/{pkg}`); otherwise we
     // search the project / distribution directly.
@@ -442,11 +536,7 @@ fn search_tasks_url(
         query.push_str(&format!("&tags={}", urlenc(tag)));
     }
     if let Some(assignee) = params.assignee {
-        let assignee_link = if assignee.starts_with("http://") || assignee.starts_with("https://") {
-            assignee.to_string()
-        } else {
-            client.url(&format!("/~{}", urlenc(assignee.trim_start_matches('~'))))
-        };
+        let assignee_link = resolve_search_assignee_url(client, assignee)?;
         query.push_str(&format!("&assignee={}", urlenc(&assignee_link)));
     }
     if let Some(text) = params.search_text {
@@ -455,7 +545,7 @@ fn search_tasks_url(
     if let Some(limit) = params.limit {
         query.push_str(&format!("&ws.size={limit}"));
     }
-    client.url(&query)
+    Ok(client.url(&query))
 }
 
 /// File a new bug on a Launchpad project.
@@ -3542,17 +3632,24 @@ mod tests {
 
     /// `assignee` accepts a Launchpad username, with or without the leading
     /// `~`, and expands it to the person link Launchpad's `searchTasks`
-    /// expects; a full link is passed through unchanged.
+    /// expects; a valid person API link is preserved (normalized without
+    /// trailing slash).
     #[test]
     fn bug_search_url_expands_assignee() {
         let client = LaunchpadClient::new(None);
         let person = "assignee=https%3A%2F%2Fapi.launchpad.net%2Fdevel%2F%7Eenr0n";
-        for assignee in ["enr0n", "~enr0n", "https://api.launchpad.net/devel/~enr0n"] {
+        for assignee in [
+            "enr0n",
+            " enr0n ",
+            "~enr0n",
+            "https://api.launchpad.net/devel/~enr0n",
+            "https://api.launchpad.net/devel/~enr0n/",
+        ] {
             let params = BugSearchParams {
                 assignee: Some(assignee),
                 ..Default::default()
             };
-            let url = search_tasks_url(&client, "ubuntu", &params);
+            let url = search_tasks_url(&client, "ubuntu", &params).unwrap();
             assert!(url.contains(person), "assignee '{assignee}' gave: {url}");
         }
     }
@@ -3570,7 +3667,7 @@ mod tests {
             package_name: Some("input-remapper"),
             ..Default::default()
         };
-        let url = search_tasks_url(&client, "ubuntu", &params);
+        let url = search_tasks_url(&client, "ubuntu", &params).unwrap();
         assert!(url.contains("&status=In+Progress&"), "url: {url}");
         assert!(url.contains("&status=Won%27t+Fix"), "url: {url}");
         assert!(!url.contains("status=New"), "statuses must win: {url}");
@@ -3579,7 +3676,7 @@ mod tests {
             status: Some("Confirmed"),
             ..Default::default()
         };
-        let url = search_tasks_url(&client, "ubuntu", &single);
+        let url = search_tasks_url(&client, "ubuntu", &single).unwrap();
         assert!(url.contains("&status=Confirmed"), "url: {url}");
 
         // Empty or whitespace-only `statuses` entries are skipped and fall
@@ -3590,7 +3687,7 @@ mod tests {
             statuses: &blanks,
             ..Default::default()
         };
-        let url = search_tasks_url(&client, "ubuntu", &fallback);
+        let url = search_tasks_url(&client, "ubuntu", &fallback).unwrap();
         assert!(url.contains("&status=Confirmed"), "url: {url}");
         assert!(!url.contains("&status=&"), "url: {url}");
 
@@ -3600,9 +3697,98 @@ mod tests {
             statuses: &mixed,
             ..Default::default()
         };
-        let url = search_tasks_url(&client, "ubuntu", &trimmed);
+        let url = search_tasks_url(&client, "ubuntu", &trimmed).unwrap();
         assert!(url.ends_with("&status=Triaged"), "url: {url}");
         assert!(!url.contains("New"), "url: {url}");
+    }
+
+    #[test]
+    fn bug_search_url_rejects_invalid_and_untrusted_assignees() {
+        let client = LaunchpadClient::new(None);
+        for bad in [
+            "",
+            "   ",
+            "~",
+            "~~enr0n",
+            ".",
+            "..",
+            "~..",
+            "a/b",
+            "en r0n",
+            "a\nb",
+            "https://launchpad.net/~enr0n",
+            "https://evil.example/devel/~enr0n",
+            "http://api.launchpad.net/devel/~enr0n",
+            "https://user:secretpw@api.launchpad.net/devel/~enr0n",
+            "https://api.launchpad.net/devel/~enr0n?oauth_token=leak",
+            "https://api.launchpad.net/devel/~enr0n#frag",
+            "https://api.launchpad.net/devel/bugs/1",
+            "https://api.launchpad.net/devel/~",
+        ] {
+            let params = BugSearchParams {
+                assignee: Some(bad),
+                ..Default::default()
+            };
+            let err = search_tasks_url(&client, "ubuntu", &params).unwrap_err();
+            assert!(
+                matches!(err, LpError::Usage(_)),
+                "assignee {bad:?} gave {err:?}"
+            );
+            let msg = err.to_string();
+            assert!(!msg.contains("secretpw"), "{msg}");
+            assert!(!msg.contains("leak"), "{msg}");
+        }
+    }
+
+    #[tokio::test]
+    async fn search_bugs_maps_unknown_assignee_400_to_not_found() {
+        let mut server = mockito::Server::new_async().await;
+        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let missing = server
+            .mock("GET", "/ubuntu")
+            .match_query(mockito::Matcher::UrlEncoded(
+                "ws.op".into(),
+                "searchTasks".into(),
+            ))
+            .with_status(400)
+            .with_body(format!(
+                "assignee: No such object \"{}/~no-such-user\".",
+                server.url()
+            ))
+            .expect(2)
+            .create_async()
+            .await;
+
+        let params = BugSearchParams {
+            assignee: Some("no-such-user"),
+            ..Default::default()
+        };
+        let err = search_bugs(&client, "ubuntu", &params).await.unwrap_err();
+        assert!(matches!(err, LpError::LocalNotFound(_)), "{err:?}");
+        assert_eq!(err.exit_code(), 4);
+
+        let err_raw = search_bugs_raw(&client, "ubuntu", &params)
+            .await
+            .unwrap_err();
+        assert!(matches!(err_raw, LpError::LocalNotFound(_)), "{err_raw:?}");
+        assert_eq!(err_raw.exit_code(), 4);
+        missing.assert_async().await;
+
+        let other_400 = server
+            .mock("GET", "/ubuntu")
+            .match_query(mockito::Matcher::UrlEncoded(
+                "ws.op".into(),
+                "searchTasks".into(),
+            ))
+            .with_status(400)
+            .with_body("status: Invalid value")
+            .create_async()
+            .await;
+        let err = search_bugs(&client, "ubuntu", &BugSearchParams::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LpError::Api { status: 400, .. }), "{err:?}");
+        other_400.assert_async().await;
     }
 
     #[test]

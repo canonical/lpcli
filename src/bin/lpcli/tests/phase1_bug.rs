@@ -723,6 +723,55 @@ async fn search_dispatches_repeated_and_search_only_statuses_without_duplicates(
 }
 
 #[tokio::test]
+async fn search_dispatches_assignee_and_maps_missing_assignee_to_not_found() {
+    let mut server = isolated_mock_server().await;
+    let base = server.url();
+    let page = serde_json::json!({
+        "total_size": 1,
+        "start": 0,
+        "entries": [task_json(&base, None, "Triaged")],
+    });
+    let ok_mock = server
+        .mock("GET", "/ubuntu")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("ws.op".into(), "searchTasks".into()),
+            mockito::Matcher::UrlEncoded("assignee".into(), format!("{base}/~enr0n")),
+        ]))
+        .with_body(page.to_string())
+        .create_async()
+        .await;
+    let outcome = run(&server, &["lpcli", "bug", "search", "--assignee", "~enr0n"])
+        .await
+        .unwrap();
+    let rendered: serde_json::Value =
+        serde_json::from_str(&render(&outcome, OutputMode::Json, false)).unwrap();
+    assert_eq!(rendered, page);
+    ok_mock.assert_async().await;
+
+    let missing_mock = server
+        .mock("GET", "/ubuntu")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("ws.op".into(), "searchTasks".into()),
+            mockito::Matcher::UrlEncoded("assignee".into(), format!("{base}/~no-such-user")),
+        ]))
+        .with_status(400)
+        .with_body(format!(
+            "assignee: No such object \"{base}/~no-such-user\"."
+        ))
+        .create_async()
+        .await;
+    let err = run(
+        &server,
+        &["lpcli", "bug", "search", "--assignee", "no-such-user"],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, LpError::LocalNotFound(_)), "{err:?}");
+    assert_eq!(err.exit_code(), 4);
+    missing_mock.assert_async().await;
+}
+
+#[tokio::test]
 async fn remote_bug_trackers_json_through_dispatch() {
     let mut server = isolated_mock_server().await;
     let base = server.url();
