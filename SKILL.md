@@ -148,6 +148,7 @@ retry only the parts that failed.
 | Mark a bug as a duplicate | `lpcli bug mark-duplicate --bug-id 123456 --duplicate-of 654321` |
 | Remove a duplicate marker | `lpcli bug unmark-duplicate --bug-id 123456` |
 | Set bug task status | `lpcli bug set-status --bug-id 123456 --target curl --series noble --status in-progress` |
+| Set status using Launchpad's spelling | `lpcli bug set-status --bug-id 123456 --target curl --series noble --status "In Progress"` |
 | Set status on multiple series | `lpcli bug set-status --bug-id 123456 --target curl --many-series "noble, jammy" --status fix-released` |
 | Set status on all series | `lpcli bug set-status --bug-id 123456 --target curl --all-series --status fix-released` |
 | Set status on multiple targets | `lpcli bug set-status --bug-id 123456 --many-targets "rust-alacritty, rust-eza" --all-series --status fix-released` |
@@ -176,6 +177,14 @@ retry only the parts that failed.
 | Remove multiple tags | `lpcli bug tag --bug-id 123456 --remove-many-tags "regression, oem"` |
 | Remove all tags | `lpcli bug tag --bug-id 123456 --remove-all-tags` |
 | Replace all tags | `lpcli bug tag --bug-id 123456 --remove-all-tags --add-many-tags "new-tag-1, new-tag-2"` |
+
+Status arguments are case-insensitive, so `in-progress`, `In-Progress` and
+Launchpad's display spelling `In Progress` all select the same status (likewise
+`won't fix` and `wont-fix`). All 15 statuses Launchpad accepts are valid; the
+remote-tracker states (`does-not-exist`, `incomplete-with-response`,
+`incomplete-without-response`) only describe tasks linked to an external bug
+tracker. Invalid values are rejected locally as usage errors (exit code 2)
+rather than sent to Launchpad.
 
 ### People & Teams
 

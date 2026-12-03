@@ -5320,6 +5320,131 @@ fn cli_bug_watches_and_tasks_short_bug_id_flags() {
     assert_eq!(bug_id, 2174521);
 }
 
+// -----------------------------------------------------------------------
+// bug status vocabulary
+// -----------------------------------------------------------------------
+
+/// Every documented spelling of a status selects the same variant, and the
+/// display form sent to Launchpad is unchanged.
+#[test]
+fn cli_bug_status_accepts_kebab_and_launchpad_spellings() {
+    let cases: &[(&[&str], BugTaskStatus, &str)] = &[
+        (
+            &[
+                "in-progress",
+                "In-Progress",
+                "IN-PROGRESS",
+                "in progress",
+                "In Progress",
+            ],
+            BugTaskStatus::InProgress,
+            "In Progress",
+        ),
+        (
+            &["wont-fix", "Wont-Fix", "won't fix", "Won't Fix", "WONT FIX"],
+            BugTaskStatus::WontFix,
+            "Won't Fix",
+        ),
+        (
+            &["fix released", "Fix Released"],
+            BugTaskStatus::FixReleased,
+            "Fix Released",
+        ),
+        (
+            &["does not exist", "Does Not Exist"],
+            BugTaskStatus::DoesNotExist,
+            "Does Not Exist",
+        ),
+        (
+            &["incomplete (with response)", "Incomplete (with response)"],
+            BugTaskStatus::IncompleteWithResponse,
+            "Incomplete (with response)",
+        ),
+        (
+            &["incomplete (without response)"],
+            BugTaskStatus::IncompleteWithoutResponse,
+            "Incomplete (without response)",
+        ),
+    ];
+    for &(spellings, expected, display) in cases {
+        for spelling in spellings {
+            let cli = Cli::try_parse_from([
+                "lpcli",
+                "bug",
+                "set-status",
+                "--bug-id",
+                "1",
+                "--target",
+                "curl",
+                "--series",
+                "noble",
+                "--status",
+                spelling,
+            ])
+            .unwrap_or_else(|error| panic!("'{spelling}' must parse: {error}"));
+            let Command::Bug(BugCommand::SetStatus { status, .. }) = cli.command else {
+                panic!("expected set-status");
+            };
+            assert_eq!(status, expected, "spelling '{spelling}'");
+            assert_eq!(status.to_string(), display, "spelling '{spelling}'");
+            assert_eq!(bugs::BugTaskStatus::from(status).to_string(), display);
+        }
+    }
+}
+
+/// Statuses Launchpad accepts that `lpcli bug set-status` used to reject now
+/// parse for the mutating commands.
+#[test]
+fn cli_bug_status_accepts_every_launchpad_status() {
+    let launchpad = [
+        "new",
+        "incomplete",
+        "opinion",
+        "invalid",
+        "wont-fix",
+        "expired",
+        "confirmed",
+        "triaged",
+        "in-progress",
+        "deferred",
+        "fix-committed",
+        "fix-released",
+        "does-not-exist",
+        "incomplete-with-response",
+        "incomplete-without-response",
+    ];
+    for name in launchpad {
+        let cli = Cli::try_parse_from([
+            "lpcli", "bug", "add-task", "--bug-id", "1", "--status", name,
+        ])
+        .unwrap_or_else(|error| panic!("'{name}' must parse: {error}"));
+        let Command::Bug(BugCommand::AddTask { status, .. }) = cli.command else {
+            panic!("expected add-task");
+        };
+        assert!(status.is_some(), "'{name}' must select a status");
+    }
+}
+
+/// An unknown status is a usage error (exit code 2), not a Launchpad 400.
+#[test]
+fn cli_bug_status_rejects_unknown_spelling() {
+    let error = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "set-status",
+        "--bug-id",
+        "1",
+        "--target",
+        "curl",
+        "--series",
+        "noble",
+        "--status",
+        "In-Progressing",
+    ])
+    .unwrap_err();
+    assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+}
+
 #[rustfmt::skip]
 #[test]
 fn find_task_to_link_without_selector_auto_links_single_task() {
