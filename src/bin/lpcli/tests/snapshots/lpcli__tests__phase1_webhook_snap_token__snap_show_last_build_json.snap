@@ -25,7 +25,7 @@ expression: "redact_json(&parsed, base)"
         "web_link": "https://launchpad.net/~jdoe/+snap/my-snap/+build/21"
       }
     ],
-    "next_collection_link": "[server url]/~jdoe/+snap/my-snap/completed_builds?ws.size=2&memo=2&ws.start=1",
+    "next_collection_link": "[server url]/~jdoe/+snap/my-snap/completed_builds?ws.size=1&memo=1&ws.start=1",
     "resource_type_link": "[server url]/#snap_build-page-resource",
     "start": 0,
     "total_size": 40

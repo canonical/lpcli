@@ -3064,10 +3064,63 @@ fn validate_cli(cli: &Cli) -> Result<(), clap::Error> {
                 validate_optional_series_for_distro(distro, series.as_deref())
             }
         },
+        Command::Snap(cmd) => validate_snap_command(cmd),
         _ => Ok(()),
     };
 
     result.map_err(|msg| clap::Error::raw(clap::error::ErrorKind::InvalidValue, msg))
+}
+
+fn validate_snap_segment(flag: &str, value: &str) -> Result<(), String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed != value
+        || matches!(value, "." | "..")
+        || value.contains(['/', '\\', '?', '#'])
+        || value.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "{flag} must be a single non-empty Launchpad path segment"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_snap_command(cmd: &SnapCommand) -> Result<(), String> {
+    let (owner, name, project) = match cmd {
+        SnapCommand::Show {
+            owner,
+            name,
+            project,
+            ..
+        }
+        | SnapCommand::Builds {
+            owner,
+            name,
+            project,
+        }
+        | SnapCommand::CompletedBuilds {
+            owner,
+            name,
+            project,
+            ..
+        }
+        | SnapCommand::RequestBuilds {
+            owner,
+            name,
+            project,
+            ..
+        } => (owner.as_str(), Some(name.as_str()), project.as_deref()),
+        SnapCommand::Find { owner } => (owner.as_str(), None, None),
+    };
+    validate_snap_segment("--owner", owner)?;
+    if let Some(name) = name {
+        validate_snap_segment("--name", name)?;
+    }
+    if let Some(project) = project {
+        validate_snap_segment("--project", project)?;
+    }
+    Ok(())
 }
 
 fn resolve_command_output(

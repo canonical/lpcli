@@ -1180,7 +1180,9 @@ pub fn select_fields(value: &serde_json::Value, fields: &[String]) -> serde_json
         // keying off that alone would strip a page down to an empty object.
         // Pages are identified by their `entries` member and are traversed
         // like lpcli-defined wrappers.
-        if map.contains_key("entries") {
+        if !map.contains_key("self_link")
+            && map.get("entries").is_some_and(serde_json::Value::is_array)
+        {
             return false;
         }
         map.contains_key("self_link") || map.contains_key("resource_type_link")
@@ -3324,5 +3326,18 @@ pub(crate) mod tests {
                 "total_size": 2,
             })
         );
+    }
+
+    #[test]
+    fn select_fields_still_filters_entry_with_entries_attribute() {
+        let entry = serde_json::json!({
+            "self_link": "https://example.test/entry/1",
+            "name": "keep-me",
+            "entries": ["extra"],
+            "ignored": "drop-me",
+        });
+        let fields = vec!["name".to_string()];
+        let selected = select_fields(&entry, &fields);
+        assert_eq!(selected, serde_json::json!({"name": "keep-me"}));
     }
 }

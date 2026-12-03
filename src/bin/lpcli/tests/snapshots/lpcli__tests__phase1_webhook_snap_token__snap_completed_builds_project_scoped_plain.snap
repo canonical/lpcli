@@ -2,7 +2,7 @@
 source: src/bin/lpcli/tests/phase1_webhook_snap_token.rs
 expression: "redact_text(&rendered, base)"
 ---
-1 completed build found. More builds match; raise --limit to see them.
+1 completed build found.
 
 Date built: 2024-05-10 10:26
 Arch: amd64

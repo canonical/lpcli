@@ -313,7 +313,12 @@ pub(crate) async fn snap_result(
             };
             let recipe = snaps::get_snap_raw(client, &snap).await?;
             if last_build {
-                let builds = snaps::get_snap_completed_builds_raw(client, &snap, 1).await?;
+                let builds = match recipe.value.self_link.as_deref() {
+                    Some(self_link) => {
+                        snaps::get_snap_completed_builds_for_url_raw(client, self_link, 1).await?
+                    }
+                    None => snaps::get_snap_completed_builds_raw(client, &snap, 1).await?,
+                };
                 snap_with_last_build_report(&recipe, &builds, &name)
             } else {
                 snap_report(&recipe, &name)
@@ -420,9 +425,7 @@ fn snap_with_last_build_report(
     requested_name: &str,
 ) -> CommandResult {
     let mut blocks = snap_blocks(&snap.value, requested_name);
-    if let Some(field) = last_build_field(builds) {
-        blocks.push(field);
-    }
+    blocks.push(last_build_field(builds));
     CommandResult::Read(Report {
         blocks,
         ..Report::json(serde_json::json!({
@@ -433,9 +436,12 @@ fn snap_with_last_build_report(
 }
 
 /// A one-line summary of the newest completed build, e.g.
-/// `2024-03-06 16:44 (Successfully built, upload Uploaded)`.
-fn last_build_field(builds: &Raw<Collection<snaps::SnapBuild>>) -> Option<Block> {
-    let build = builds.value.entries.first()?;
+/// `2024-03-06 16:44 (Successfully built, upload Uploaded)`, or `none` when
+/// the recipe has no completed builds yet.
+fn last_build_field(builds: &Raw<Collection<snaps::SnapBuild>>) -> Block {
+    let Some(build) = builds.value.entries.first() else {
+        return Block::Field("Last build", "none".to_string());
+    };
     let mut details = Vec::new();
     if let Some(state) = &build.buildstate {
         details.push(state.clone());
@@ -452,7 +458,7 @@ fn last_build_field(builds: &Raw<Collection<snaps::SnapBuild>>) -> Option<Block>
     } else {
         format!("{built} ({})", details.join(", "))
     };
-    Some(Block::Field("Last build", text))
+    Block::Field("Last build", text)
 }
 
 fn snaps_report(snaps: &Raw<Vec<snaps::Snap>>) -> CommandResult {

@@ -313,7 +313,8 @@ entry per target, so `entries[0]` speaks only for that arch — read a few
 (`--limit 5`) before concluding a recipe stopped building. A recipe that never
 built returns an empty `entries` list, not an error. `snap show --last-build`
 prints exactly two members: the recipe under `snap`, and a collection page with
-exactly one entry under `completed_builds`.
+at most one entry under `completed_builds` (`entries` is empty when the recipe
+has never completed a build).
 
 ### Package Upload Queues
 
