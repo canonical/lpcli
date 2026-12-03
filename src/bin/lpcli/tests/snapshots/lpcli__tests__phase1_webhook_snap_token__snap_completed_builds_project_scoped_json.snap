@@ -1,0 +1,30 @@
+---
+source: src/bin/lpcli/tests/phase1_webhook_snap_token.rs
+expression: "redact_json(&parsed, base)"
+---
+{
+  "entries": [
+    {
+      "arch_tag": "amd64",
+      "build_log_url": null,
+      "buildstate": "Successfully built",
+      "date_started": "[timestamp]",
+      "datebuilt": "2024-05-10T10:26:11.136801+00:00",
+      "distro_arch_series_link": "[server url]/ubuntu/jammy/amd64",
+      "http_etag": "\"etag-build\"",
+      "pocket": "Updates",
+      "requester_link": "[server url]/~jdoe",
+      "resource_type_link": "[server url]/#snap_build",
+      "revision_id": null,
+      "score": null,
+      "self_link": "[server url]/~jdoe/+snap/my-snap/+build/21",
+      "store_upload_status": "Uploaded",
+      "title": "amd64 build of my-snap snap package in ubuntu jammy-updates",
+      "upload_log_url": null,
+      "web_link": "https://launchpad.net/~jdoe/+snap/my-snap/+build/21"
+    }
+  ],
+  "resource_type_link": "[server url]/#snap_build-page-resource",
+  "start": 0,
+  "total_size": 1
+}

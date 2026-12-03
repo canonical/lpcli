@@ -5347,6 +5347,321 @@ fn cli_bug_search_accepts_assignee() {
     assert!(assignee.is_none());
 }
 
+/// `bug search --status` is repeatable, accepts comma-separated lists with
+/// optional whitespace around commas, matches case-insensitively with
+/// Launchpad display spellings, and accepts the two search-only filters.
+#[test]
+fn cli_bug_search_accepts_repeated_and_comma_separated_statuses() {
+    fn display(statuses: &[BugSearchStatus]) -> Vec<String> {
+        statuses.iter().map(ToString::to_string).collect()
+    }
+
+    let repeated = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "search",
+        "--status",
+        "confirmed",
+        "--status",
+        "in-progress",
+    ])
+    .unwrap();
+    let Command::Bug(BugCommand::Search { status, .. }) = repeated.command else {
+        panic!("expected search");
+    };
+    assert_eq!(display(&status), ["Confirmed", "In Progress"]);
+
+    let comma_with_spaces = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "search",
+        "--status",
+        "new, confirmed, In Progress, Won't Fix",
+    ])
+    .unwrap();
+    let Command::Bug(BugCommand::Search { status, .. }) = comma_with_spaces.command else {
+        panic!("expected search");
+    };
+    assert_eq!(
+        display(&status),
+        ["New", "Confirmed", "In Progress", "Won't Fix"]
+    );
+
+    let all_15 = [
+        ("new", "New"),
+        ("incomplete", "Incomplete"),
+        ("opinion", "Opinion"),
+        ("invalid", "Invalid"),
+        ("wont-fix", "Won't Fix"),
+        ("expired", "Expired"),
+        ("confirmed", "Confirmed"),
+        ("triaged", "Triaged"),
+        ("in-progress", "In Progress"),
+        ("deferred", "Deferred"),
+        ("fix-committed", "Fix Committed"),
+        ("fix-released", "Fix Released"),
+        ("does-not-exist", "Does Not Exist"),
+        ("incomplete-with-response", "Incomplete (with response)"),
+        ("Incomplete (with response)", "Incomplete (with response)"),
+        (
+            "incomplete-without-response",
+            "Incomplete (without response)",
+        ),
+        (
+            "Incomplete (without response)",
+            "Incomplete (without response)",
+        ),
+    ];
+    for (input, expected) in all_15 {
+        let parsed = Cli::try_parse_from(["lpcli", "bug", "search", "--status", input])
+            .unwrap_or_else(|e| {
+                panic!("'{input}' must parse for bug search: {e}");
+            });
+        let Command::Bug(BugCommand::Search { status, .. }) = parsed.command else {
+            panic!("expected search");
+        };
+        assert_eq!(display(&status), [expected], "input '{input}'");
+    }
+
+    let unfiltered = Cli::try_parse_from(["lpcli", "bug", "search"]).unwrap();
+    let Command::Bug(BugCommand::Search { status, .. }) = unfiltered.command else {
+        panic!("expected search");
+    };
+    assert!(status.is_empty());
+}
+
+/// An unknown or empty search status is a usage error (exit code 2), not a
+/// Launchpad 400.
+#[test]
+fn cli_bug_search_rejects_unknown_status() {
+    for invalid in [
+        "In-Progressing",
+        "unknown",
+        "Unknown",
+        "",
+        "   ",
+        "confirmed,",
+    ] {
+        let error =
+            Cli::try_parse_from(["lpcli", "bug", "search", "--status", invalid]).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::InvalidValue,
+            "input '{invalid}'"
+        );
+        assert_eq!(error.exit_code(), 2, "input '{invalid}'");
+    }
+}
+
+// -----------------------------------------------------------------------
+// bug status vocabulary
+// -----------------------------------------------------------------------
+
+/// Every documented spelling of a status selects the same variant, and the
+/// display form sent to Launchpad is unchanged.
+#[test]
+fn cli_bug_status_accepts_kebab_and_launchpad_spellings() {
+    let cases: &[(&[&str], BugTaskStatus, &str)] = &[
+        (
+            &["incomplete", "Incomplete", "INCOMPLETE"],
+            BugTaskStatus::Incomplete,
+            "Incomplete",
+        ),
+        (
+            &[
+                "in-progress",
+                "In-Progress",
+                "IN-PROGRESS",
+                "in progress",
+                "In Progress",
+            ],
+            BugTaskStatus::InProgress,
+            "In Progress",
+        ),
+        (
+            &["deferred", "Deferred", "DEFERRED"],
+            BugTaskStatus::Deferred,
+            "Deferred",
+        ),
+        (
+            &[
+                "fix-committed",
+                "Fix-Committed",
+                "fix committed",
+                "Fix Committed",
+            ],
+            BugTaskStatus::FixCommitted,
+            "Fix Committed",
+        ),
+        (
+            &["wont-fix", "Wont-Fix", "won't fix", "Won't Fix", "WONT FIX"],
+            BugTaskStatus::WontFix,
+            "Won't Fix",
+        ),
+        (
+            &["fix released", "Fix Released"],
+            BugTaskStatus::FixReleased,
+            "Fix Released",
+        ),
+        (
+            &["does-not-exist", "does not exist", "Does Not Exist"],
+            BugTaskStatus::DoesNotExist,
+            "Does Not Exist",
+        ),
+    ];
+    for &(spellings, expected, display) in cases {
+        for spelling in spellings {
+            let cli = Cli::try_parse_from([
+                "lpcli",
+                "bug",
+                "set-status",
+                "--bug-id",
+                "1",
+                "--target",
+                "curl",
+                "--series",
+                "noble",
+                "--status",
+                spelling,
+            ])
+            .unwrap_or_else(|error| panic!("'{spelling}' must parse for set-status: {error}"));
+            let Command::Bug(BugCommand::SetStatus { status, .. }) = cli.command else {
+                panic!("expected set-status");
+            };
+            assert_eq!(status, expected, "spelling '{spelling}'");
+            assert_eq!(status.to_string(), display, "spelling '{spelling}'");
+            assert_eq!(bugs::BugTaskStatus::from(status).to_string(), display);
+
+            let add_cli = Cli::try_parse_from([
+                "lpcli", "bug", "add-task", "--bug-id", "1", "--status", spelling,
+            ])
+            .unwrap_or_else(|error| panic!("'{spelling}' must parse for add-task: {error}"));
+            let Command::Bug(BugCommand::AddTask {
+                status: Some(status),
+                ..
+            }) = add_cli.command
+            else {
+                panic!("expected add-task with status");
+            };
+            assert_eq!(status, expected, "add-task spelling '{spelling}'");
+        }
+    }
+    assert!(crate::output::status_style("Does Not Exist").is_some());
+}
+
+/// Every writable `bug_task` status Launchpad defines accepts its kebab-case
+/// spelling and maps to the exact Launchpad API string.
+#[test]
+fn cli_bug_status_accepts_every_launchpad_status() {
+    let launchpad = [
+        ("new", BugTaskStatus::New, "New"),
+        ("incomplete", BugTaskStatus::Incomplete, "Incomplete"),
+        ("opinion", BugTaskStatus::Opinion, "Opinion"),
+        ("invalid", BugTaskStatus::Invalid, "Invalid"),
+        ("wont-fix", BugTaskStatus::WontFix, "Won't Fix"),
+        ("expired", BugTaskStatus::Expired, "Expired"),
+        ("confirmed", BugTaskStatus::Confirmed, "Confirmed"),
+        ("triaged", BugTaskStatus::Triaged, "Triaged"),
+        ("in-progress", BugTaskStatus::InProgress, "In Progress"),
+        ("deferred", BugTaskStatus::Deferred, "Deferred"),
+        (
+            "fix-committed",
+            BugTaskStatus::FixCommitted,
+            "Fix Committed",
+        ),
+        ("fix-released", BugTaskStatus::FixReleased, "Fix Released"),
+        (
+            "does-not-exist",
+            BugTaskStatus::DoesNotExist,
+            "Does Not Exist",
+        ),
+    ];
+    for (name, expected, display) in launchpad {
+        let cli = Cli::try_parse_from([
+            "lpcli", "bug", "add-task", "--bug-id", "1", "--status", name,
+        ])
+        .unwrap_or_else(|error| panic!("'{name}' must parse: {error}"));
+        let Command::Bug(BugCommand::AddTask { status, .. }) = cli.command else {
+            panic!("expected add-task");
+        };
+        let parsed = status.unwrap_or_else(|| panic!("'{name}' must select a status"));
+        assert_eq!(parsed, expected, "'{name}'");
+        assert_eq!(parsed.to_string(), display, "'{name}'");
+        assert_eq!(
+            bugs::BugTaskStatus::from(parsed).to_string(),
+            display,
+            "'{name}'"
+        );
+    }
+}
+
+/// Search-only filters and read-only `Unknown` must be rejected locally as
+/// usage errors (exit code 2) rather than triggering HTTP 400 or partial
+/// mutations on `bug add-task` / `bug set-status`.
+#[test]
+fn cli_bug_status_rejects_search_only_and_unwritable_statuses() {
+    for invalid in [
+        "incomplete-with-response",
+        "Incomplete (with response)",
+        "incomplete-without-response",
+        "Incomplete (without response)",
+        "unknown",
+        "Unknown",
+    ] {
+        let set_err = Cli::try_parse_from([
+            "lpcli",
+            "bug",
+            "set-status",
+            "--bug-id",
+            "1",
+            "--target",
+            "curl",
+            "--series",
+            "noble",
+            "--status",
+            invalid,
+        ])
+        .unwrap_err();
+        assert_eq!(
+            set_err.kind(),
+            clap::error::ErrorKind::InvalidValue,
+            "set-status {invalid}"
+        );
+        assert_eq!(set_err.exit_code(), 2, "set-status {invalid}");
+
+        let add_err = Cli::try_parse_from([
+            "lpcli", "bug", "add-task", "--bug-id", "1", "--status", invalid,
+        ])
+        .unwrap_err();
+        assert_eq!(
+            add_err.kind(),
+            clap::error::ErrorKind::InvalidValue,
+            "add-task {invalid}"
+        );
+        assert_eq!(add_err.exit_code(), 2, "add-task {invalid}");
+    }
+}
+
+/// An unknown status is a usage error (exit code 2), not a Launchpad 400.
+#[test]
+fn cli_bug_status_rejects_unknown_spelling() {
+    let error = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "set-status",
+        "--bug-id",
+        "1",
+        "--target",
+        "curl",
+        "--series",
+        "noble",
+        "--status",
+        "In-Progressing",
+    ])
+    .unwrap_err();
+    assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+}
+
 #[rustfmt::skip]
 #[test]
 fn find_task_to_link_without_selector_auto_links_single_task() {

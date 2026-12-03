@@ -16,6 +16,15 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
   username may be given with or without the leading `~`; the library's
   `BugSearchParams::assignee` already supported the filter but the CLI did
   not expose it.
+- `lpcli bug search --status` is repeatable and accepts a comma-separated
+  list (trimming whitespace around commas), so one search can match several
+  statuses (for example every open one). Each value is checked
+  case-insensitively against all 15 Launchpad search statuses (including
+  Launchpad display spellings and `incomplete-with-response` /
+  `incomplete-without-response`) before the request, so a typo is a usage
+  error (exit code 2) instead of a Launchpad 400. The library adds
+  `BugSearchParams::statuses`, sent as one repeated `status` parameter per
+  value.
 - `lpcli bug edit-comment` (and library helpers `edit_bug_comment`,
   `edit_bug_comment_raw`) to replace one of your own comment's text in place,
   keeping the previous text as a message revision.
@@ -29,6 +38,12 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
 
 ### Fixed
 
+- `lpcli bug set-status` and `lpcli bug add-task` now accept all 13 writable
+  Launchpad bug task statuses, adding `incomplete`, `deferred`, and
+  `does-not-exist` to the ten that were previously selectable.
+- `--status` on `lpcli bug set-status` and `lpcli bug add-task` is now matched
+  case-insensitively and also accepts Launchpad's display spelling, so
+  `in-progress`, `In-Progress`, and `In Progress` are equivalents.
 - API 404 errors now inspect the Launchpad response body and explain when a
   path is a web-UI page (for example `~person/+git`) rather than a REST API
   resource, or when an existing API object has no such part. Genuinely
