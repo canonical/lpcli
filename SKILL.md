@@ -139,6 +139,7 @@ retry only the parts that failed.
 | Search bugs by keyword | `lpcli bug search --target ubuntu --keyword "kernel panic" --limit 20` |
 | Search bugs by tag | `lpcli bug search --target ubuntu --tag "regression-update" --limit 10` |
 | Search bugs by importance | `lpcli bug search --target ubuntu --importance "Critical" --limit 10` |
+| Search bugs assigned to a person | `lpcli bug search --target ubuntu --package systemd --assignee enr0n` |
 | Search bugs in several statuses | `lpcli bug search --target ubuntu --package input-remapper --status confirmed --status in-progress` (or `--status "confirmed,in-progress"`) |
 | Add a comment | `lpcli bug add-comment --bug-id 123456 --message "Reproduced on noble."` or `--message-file ./reply.txt` (`-` reads stdin) |
 | List comments | `lpcli bug comments --bug-id 123456` |
@@ -198,7 +199,7 @@ unwritable values are rejected locally as usage errors (exit code 2).
 | Show a person or team | `lpcli person show --name my-username` |
 | Search people | `lpcli person search --query "John Doe"` |
 | List team members | `lpcli person members --team ubuntu-security` |
-| List bugs for a person | `lpcli person bugs --name my-username` |
+| List bugs for a person | `lpcli person bugs --name my-username`; to narrow to a target, package or status, use `lpcli bug search --assignee my-username` |
 | List PPAs | `lpcli person ppas --name my-username` |
 | List owned teams | `lpcli person owned-teams --name my-username` |
 

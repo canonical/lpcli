@@ -514,6 +514,9 @@ lpcli bug search --target ubuntu --tag "regression-update" --limit 10
 # Search bugs by importance
 lpcli bug search --target ubuntu --importance "Critical" --limit 10
 
+# Search bugs assigned to a person (with or without the leading "~")
+lpcli bug search --target ubuntu --package systemd --assignee enr0n --limit 20
+
 # Search across several statuses: repeat --status, or pass a comma-separated list
 lpcli bug search --target ubuntu --package input-remapper \
     --status confirmed --status in-progress --limit 20

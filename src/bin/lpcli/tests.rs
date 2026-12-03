@@ -5324,6 +5324,42 @@ fn cli_bug_watches_and_tasks_short_bug_id_flags() {
 // bug search
 // -----------------------------------------------------------------------
 
+/// `bug search --assignee` (or `-a`) is carried through to the search
+/// parameters, with or without the leading `~`, or as an API person URL.
+#[test]
+fn cli_bug_search_accepts_assignee() {
+    let long = Cli::try_parse_from(["lpcli", "bug", "search", "--assignee", "enr0n"]).unwrap();
+    validate_cli(&long).unwrap();
+    let Command::Bug(BugCommand::Search { assignee, .. }) = long.command else {
+        panic!("expected search");
+    };
+    assert_eq!(assignee.as_deref(), Some("enr0n"));
+
+    let short = Cli::try_parse_from(["lpcli", "bug", "search", "-a", "~enr0n"]).unwrap();
+    validate_cli(&short).unwrap();
+    let Command::Bug(BugCommand::Search { assignee, .. }) = short.command else {
+        panic!("expected search");
+    };
+    assert_eq!(assignee.as_deref(), Some("~enr0n"));
+
+    let url_cli = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "search",
+        "--assignee",
+        "https://api.launchpad.net/devel/~enr0n",
+    ])
+    .unwrap();
+    validate_cli(&url_cli).unwrap();
+
+    let unfiltered = Cli::try_parse_from(["lpcli", "bug", "search"]).unwrap();
+    validate_cli(&unfiltered).unwrap();
+    let Command::Bug(BugCommand::Search { assignee, .. }) = unfiltered.command else {
+        panic!("expected search");
+    };
+    assert!(assignee.is_none());
+}
+
 /// `bug search --status` is repeatable, accepts comma-separated lists with
 /// optional whitespace around commas, matches case-insensitively with
 /// Launchpad display spellings, and accepts the two search-only filters.
@@ -5637,6 +5673,31 @@ fn cli_bug_status_rejects_unknown_spelling() {
     ])
     .unwrap_err();
     assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+}
+
+#[test]
+fn cli_bug_search_rejects_invalid_assignee() {
+    for bad in [
+        "",
+        "   ",
+        "~",
+        "~~enr0n",
+        ".",
+        "..",
+        "a/b",
+        "https://launchpad.net/~enr0n",
+        "https://user:secretpw@api.launchpad.net/devel/~enr0n",
+        "https://evil.example/devel/~enr0n",
+        "https://api.launchpad.net/devel/~enr0n?x=1",
+        "https://api.launchpad.net/devel/bugs/1",
+    ] {
+        let cli = Cli::try_parse_from(["lpcli", "bug", "search", "--assignee", bad]).unwrap();
+        let err = validate_cli(&cli).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue, "{bad:?}");
+        assert_eq!(err.exit_code(), 2, "{bad:?}");
+        let msg = err.to_string();
+        assert!(!msg.contains("secretpw"), "{msg}");
+    }
 }
 
 #[rustfmt::skip]

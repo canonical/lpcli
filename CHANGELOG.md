@@ -12,6 +12,10 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
 
 ### Added
 
+- `lpcli bug search --assignee USERNAME` filters by assignee. The Launchpad
+  username may be given with or without the leading `~`; the library's
+  `BugSearchParams::assignee` already supported the filter but the CLI did
+  not expose it.
 - `lpcli bug search --status` is repeatable and accepts a comma-separated
   list (trimming whitespace around commas), so one search can match several
   statuses (for example every open one). Each value is checked

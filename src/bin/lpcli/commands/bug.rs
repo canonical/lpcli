@@ -1305,6 +1305,7 @@ pub(crate) async fn bug_outcome(
             tag,
             package,
             keyword,
+            assignee,
             limit,
         } => {
             let mut statuses: Vec<String> = Vec::new();
@@ -1321,6 +1322,7 @@ pub(crate) async fn bug_outcome(
                 tag: tag.as_deref(),
                 package_name: package.as_deref(),
                 search_text: keyword.as_deref(),
+                assignee: assignee.as_deref(),
                 limit: Some(limit),
                 ..Default::default()
             };
