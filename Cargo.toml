@@ -1,13 +1,13 @@
 [package]
 name = "lpcli"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2024"
 description = "A command-line client for Launchpad.net"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/canonical/lpcli"
 keywords = ["launchpad", "ubuntu", "cli", "packaging"]
 categories = ["command-line-utilities"]
-rust-version = "1.97"
+rust-version = "1.97.1"
 
 [[bin]]
 name = "lpcli"
@@ -118,4 +118,3 @@ tempfile = "3"
 shlex = "2.0.1"
 # Snapshot tests for the output modes (snapshots live next to their tests)
 insta = { version = "1.49.0", features = ["json", "redactions"] }
-

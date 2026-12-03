@@ -113,8 +113,13 @@ eligible preview entries during `--dry-run` / cancelled runs) alongside
 `status` prints:
 
 ```json
-{"lpcli": {"authentication": {"credentials": "oauth", "account": "someone", "verified": true}, "server": {"reachable": true}}}
+{"lpcli": {"authentication": {"credentials": "oauth", "account": "someone", "verified": true}, "server": {"reachable": true, "http_status": 200, "resource_type_link": "https://api.launchpad.net/devel/#service-root", "error": null}}}
 ```
+
+When a stored hardware-bound grant exists or is configured but cannot be
+loaded, `lpcli.authentication` preserves hardware-grant precedence without
+falling back to classic credentials and includes an optional `"error"` string
+(`{"credentials": "hardware_token", "account": null, "verified": false, "error": "..."}`).
 
 Commands without a corresponding Launchpad JSON resource place their data
 under `lpcli`.
@@ -142,10 +147,11 @@ PINs, or FIDO assertions.
 
 `--fields name,title,web_link` keeps only the named Launchpad attributes in
 each Launchpad entry, that is, each object with a `self_link` or
-`resource_type_link`. Collection keys such as `total_size`, `start`, and
-`next_collection_link` are retained, and the `lpcli` member is left unchanged.
-Selected values are unchanged. Unknown fields are omitted rather than created
-as `null`.
+`resource_type_link` (excluding collection pages, which carry an `entries`
+array without a `self_link` and are traversed like wrappers). Collection keys
+such as `total_size`, `start`, and `next_collection_link` are retained, and the
+`lpcli` member is left unchanged. Selected values are unchanged. Unknown fields
+are omitted rather than created as `null`.
 
 Field names must be Launchpad attribute names (ASCII letters, digits, and
 underscores). `--fields` requires JSON output; combining it with

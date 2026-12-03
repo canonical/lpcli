@@ -7,15 +7,27 @@
 //!
 //! | Module | Description |
 //! |--------|-------------|
+//! | [`access_tokens`] | Personal access token issuance, listing, and revocation |
 //! | [`auth`] | OAuth 1.0a authentication and credential management |
-//! | [`hardware_tokens`] | Hardware-bound OAuth tokens backed by a FIDO2 security key |
-//! | [`hardware_key`] | USB FIDO2 security-key (CTAP2) support |
-//! | [`client`] | Low-level HTTP client for the Launchpad API |
 //! | [`bugs`] | Bug tracking operations |
+//! | [`client`] | Low-level HTTP client for the Launchpad API |
+//! | [`cves`] | CVE lookup and bug-CVE links |
+//! | [`download`] | Authenticated and public file download utilities |
+//! | [`error`] | Error types (`LpError`, `ErrorKind`, `Result`) |
+//! | [`git`] | Git repositories, refs, merge proposals, and review comments |
+//! | [`hardware_key`] | USB FIDO2 security-key (CTAP2) support |
+//! | [`hardware_tokens`] | Hardware-bound OAuth tokens backed by a FIDO2 security key |
+//! | [`packages`] | Source packages, PPAs, builds, changelogs, and distribution series |
 //! | [`people`] | Person and team queries |
-//! | [`packages`] | Source packages and distribution series |
-//! | [`projects`] | Project and milestone queries |
-//! | [`error`] | Error types (`LpError`, `Result`) |
+//! | [`projects`] | Project, series, release, and milestone queries |
+//! | [`questions`] | Answers / support questions and messages |
+//! | [`queue`] | Primary archive and PPA package upload queues |
+//! | [`snaps`] | Snap recipes and pending/completed builds |
+//! | [`specifications`] | Blueprints / specifications |
+//! | [`status`] | Server connectivity and local authentication status checks |
+//! | [`time`] | Timestamp formatting and parsing helpers |
+//! | [`translations`] | Translation import queues and templates |
+//! | [`webhooks`] | Webhook management and delivery logs |
 //!
 //! ## Quick start
 //!

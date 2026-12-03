@@ -30,7 +30,7 @@ applications can build on the same type-safe API wrappers.
 ## Requirements
 
 - Ubuntu Linux (other Linux distributions may also work).
-- For source builds: Rust 1.97 or newer and native build tools, including a C
+- For source builds: Rust 1.97.1 or newer and native build tools, including a C
   compiler, Make, CMake, and pkg-config. The provided development container uses
   Ubuntu 26.04 and Rust 1.97.
 - HTTPS access to Launchpad; the HTTP client uses Rustls and system certificate
@@ -560,9 +560,9 @@ lpcli bug mark-duplicate --bug-id 123456 --duplicate-of 654321
 lpcli bug unmark-duplicate --bug-id 123456
 
 # Change the status of a bug task (--target is the name shown by 'lpcli bug tasks';
-# status values are kebab-case: new, incomplete, confirmed, triaged, in-progress,
-# deferred, fix-committed, fix-released, invalid, wont-fix, opinion, expired,
-# does-not-exist)
+# status values are case-insensitive and accept kebab-case or Launchpad display
+# spellings: new, incomplete, confirmed, triaged, in-progress, deferred,
+# fix-committed, fix-released, invalid, wont-fix, opinion, expired, does-not-exist)
 lpcli bug set-status --bug-id 123456 --target curl \
     --series noble --status in-progress
 
@@ -1187,6 +1187,7 @@ src/
   download.rs       — File download utilities
   access_tokens.rs  — Personal access tokens
   status.rs         — Server status and connectivity checks
+  time.rs           — RFC 3339 timestamp helpers
   error.rs          — LpError type
 
   bin/
@@ -1211,8 +1212,7 @@ tests/              — Mocked HTTP integration tests
 
 Contributors must have signed the
 [Canonical Contributor License Agreement (CLA)](https://canonical.com/legal/contributors)
-before their pull requests can be accepted. Pull requests are checked
-automatically in CI.
+before their pull requests can be accepted.
 
 1. Fork the repository and create your branch from `main`.
 2. Write idiomatic Rust following [the project rules](AGENTS.md) and
@@ -1235,10 +1235,9 @@ cargo test --locked --all-targets --all-features
 cargo test --locked --doc
 ```
 
-CI also checks tracked filenames for ASCII-only names, audits dependencies
-against the RustSec advisory database, and verifies that pull request authors
-have signed the Canonical CLA. CLI tests parse the `lpcli` examples in this
-README, `AGENTS.md`, and `SKILL.md`, including argument validation, without
+CI also checks tracked filenames for ASCII-only names and audits dependencies
+against the RustSec advisory database. CLI tests parse the `lpcli` examples in
+this README, `AGENTS.md`, and `SKILL.md`, including argument validation, without
 executing commands or making Launchpad requests.
 
 ---
