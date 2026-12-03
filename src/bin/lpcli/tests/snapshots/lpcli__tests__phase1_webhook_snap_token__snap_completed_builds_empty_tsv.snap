@@ -1,0 +1,5 @@
+---
+source: src/bin/lpcli/tests/phase1_webhook_snap_token.rs
+expression: "redact_text(&rendered, base)"
+---
+datebuilt	arch_tag	buildstate	store_upload_status	title

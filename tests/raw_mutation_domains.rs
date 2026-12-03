@@ -645,9 +645,16 @@ async fn snap_raw_preserves_launchpad_entry() {
         .create_async()
         .await;
 
-    let raw = snaps::get_snap_raw(&client(&server), "jdoe", "my-snap")
-        .await
-        .unwrap();
+    let raw = snaps::get_snap_raw(
+        &client(&server),
+        &snaps::SnapRef {
+            owner: "jdoe",
+            project: None,
+            name: "my-snap",
+        },
+    )
+    .await
+    .unwrap();
 
     assert_eq!(raw.raw, body);
     mock.assert_async().await;
@@ -679,8 +686,11 @@ async fn request_snap_builds_raw_returns_created_entry() {
 
     let raw = snaps::request_snap_builds_raw(
         &client(&server),
-        "jdoe",
-        "my-snap",
+        &snaps::SnapRef {
+            owner: "jdoe",
+            project: None,
+            name: "my-snap",
+        },
         "https://api.launchpad.net/devel/ubuntu/+archive/primary",
         "Updates",
     )
@@ -710,8 +720,11 @@ async fn request_snap_builds_raw_read_back_failure_is_partial() {
 
     let err = snaps::request_snap_builds_raw(
         &client(&server),
-        "jdoe",
-        "my-snap",
+        &snaps::SnapRef {
+            owner: "jdoe",
+            project: None,
+            name: "my-snap",
+        },
         "https://api.launchpad.net/devel/ubuntu/+archive/primary",
         "Updates",
     )
@@ -770,10 +783,17 @@ async fn snap_collections_raw_keep_collection_shape() {
         expected_snaps
     );
     assert_eq!(
-        snaps::get_snap_pending_builds_raw(&c, "jdoe", "my-snap")
-            .await
-            .unwrap()
-            .raw,
+        snaps::get_snap_pending_builds_raw(
+            &c,
+            &snaps::SnapRef {
+                owner: "jdoe",
+                project: None,
+                name: "my-snap",
+            },
+        )
+        .await
+        .unwrap()
+        .raw,
         json!({"total_size": 1, "start": 0, "entries": [build_entry]})
     );
     by_store.assert_async().await;
