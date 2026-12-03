@@ -178,13 +178,17 @@ retry only the parts that failed.
 | Remove all tags | `lpcli bug tag --bug-id 123456 --remove-all-tags` |
 | Replace all tags | `lpcli bug tag --bug-id 123456 --remove-all-tags --add-many-tags "new-tag-1, new-tag-2"` |
 
-Status arguments are case-insensitive, so `in-progress`, `In-Progress` and
-Launchpad's display spelling `In Progress` all select the same status (likewise
-`won't fix` and `wont-fix`). All 15 statuses Launchpad accepts are valid; the
-remote-tracker states (`does-not-exist`, `incomplete-with-response`,
-`incomplete-without-response`) only describe tasks linked to an external bug
-tracker. Invalid values are rejected locally as usage errors (exit code 2)
-rather than sent to Launchpad.
+For `bug set-status` and `bug add-task`, `--status` is case-insensitive and
+accepts both kebab-case and Launchpad's display spelling (so `in-progress`,
+`In-Progress`, and `In Progress` all select the same status; likewise
+`won't fix` and `wont-fix`). All 13 writable bug-task statuses are accepted
+(`new`, `incomplete`, `confirmed`, `triaged`, `in-progress`, `deferred`,
+`fix-committed`, `fix-released`, `invalid`, `wont-fix`, `opinion`, `expired`,
+`does-not-exist`); search-only filters (`Incomplete (with response)`,
+`Incomplete (without response)`) and `Unknown` cannot be set on a task and are
+rejected locally as usage errors (exit code 2). (`bug search --status` still
+forwards a raw string and expects Launchpad's exact capitalization, e.g.
+`"In Progress"`.)
 
 ### People & Teams
 

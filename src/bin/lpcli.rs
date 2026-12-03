@@ -653,17 +653,17 @@ enum Command {
 // Bug sub-commands
 // ---------------------------------------------------------------------------
 
-/// Bug task statuses accepted on the command line.
+/// Bug task statuses accepted when setting or adding a task on Launchpad.
 ///
 /// CLI values are kebab-case (e.g. `in-progress`, `wont-fix`); the `Display`
 /// implementation converts them to Launchpad's canonical form (e.g.
 /// `In Progress`, `Won't Fix`) for API calls and user-facing output.
 ///
-/// Every [`bugs::BugTaskStatus`] that Launchpad accepts is listed, including
-/// the remote-tracker states (`does-not-exist`, `incomplete-with-response`,
-/// `incomplete-without-response`) that only describe tasks linked to an
-/// external bug tracker. Arguments using this type also set
-/// `ignore_case = true`, and each variant carries Launchpad's display
+/// Every writable [`bugs::BugTaskStatus`] in Launchpad's `bug_task` schema is
+/// listed. Search-only `searchTasks` filters (`Incomplete (with response)` and
+/// `Incomplete (without response)`) and `Unknown` are excluded because
+/// Launchpad rejects them on `bug_task` updates. Arguments using this type set
+/// `ignore_case = true`, and multi-word variants carry Launchpad's display
 /// spelling as an alias, so `in-progress`, `In-Progress`, and `In Progress`
 /// all select the same status.
 #[derive(Clone, Debug, Copy, PartialEq, Eq, ValueEnum)]
@@ -686,31 +686,11 @@ enum BugTaskStatus {
     Expired,
     #[value(alias = "does not exist")]
     DoesNotExist,
-    #[value(alias = "incomplete (with response)")]
-    IncompleteWithResponse,
-    #[value(alias = "incomplete (without response)")]
-    IncompleteWithoutResponse,
 }
 
 impl std::fmt::Display for BugTaskStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::New => write!(f, "New"),
-            Self::Incomplete => write!(f, "Incomplete"),
-            Self::Confirmed => write!(f, "Confirmed"),
-            Self::Triaged => write!(f, "Triaged"),
-            Self::InProgress => write!(f, "In Progress"),
-            Self::Deferred => write!(f, "Deferred"),
-            Self::FixCommitted => write!(f, "Fix Committed"),
-            Self::FixReleased => write!(f, "Fix Released"),
-            Self::Invalid => write!(f, "Invalid"),
-            Self::WontFix => write!(f, "Won't Fix"),
-            Self::Opinion => write!(f, "Opinion"),
-            Self::Expired => write!(f, "Expired"),
-            Self::DoesNotExist => write!(f, "Does Not Exist"),
-            Self::IncompleteWithResponse => write!(f, "Incomplete (with response)"),
-            Self::IncompleteWithoutResponse => write!(f, "Incomplete (without response)"),
-        }
+        write!(f, "{}", bugs::BugTaskStatus::from(*self))
     }
 }
 
@@ -730,8 +710,6 @@ impl From<BugTaskStatus> for bugs::BugTaskStatus {
             BugTaskStatus::Opinion => Self::Opinion,
             BugTaskStatus::Expired => Self::Expired,
             BugTaskStatus::DoesNotExist => Self::DoesNotExist,
-            BugTaskStatus::IncompleteWithResponse => Self::IncompleteWithResponse,
-            BugTaskStatus::IncompleteWithoutResponse => Self::IncompleteWithoutResponse,
         }
     }
 }

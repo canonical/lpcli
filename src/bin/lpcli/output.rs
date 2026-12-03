@@ -1411,6 +1411,7 @@ pub fn status_style(status: &str) -> Option<AnsiStyle> {
         | "Expired"
         | "Invalid"
         | "Won't Fix"
+        | "Does Not Exist"
         | "revoked"
         | "Unreachable"
         | "Abandoned"
