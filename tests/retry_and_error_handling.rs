@@ -203,7 +203,9 @@ async fn retry_after_invalid_missing_integer_and_expired_metadata_in_all_handler
         (Some("-1"), None),
         (Some("1.5"), None),
         (Some("18446744073709551616"), None),
-        (Some("１２"), None),
+        // Non-ASCII header bytes ("１２") are covered by the raw TCP test below
+        // because mockito::Mock::with_header uses HeaderValue::try_from(&String),
+        // which rejects non-ASCII characters starting in http 1.6.0.
         (Some("0"), Some(0)),
         (Some("00012"), Some(12)),
         (Some(expired.as_str()), Some(0)),
@@ -222,6 +224,52 @@ async fn retry_after_invalid_missing_integer_and_expired_metadata_in_all_handler
             mock.remove_async().await;
         }
     }
+}
+
+#[tokio::test]
+async fn retry_after_non_ascii_header_bytes_produce_none_metadata_in_all_handlers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let mut read = 0;
+            while read < buf.len() {
+                let n = stream.read(&mut buf[read..]).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                read += n;
+                if buf[..read].windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            stream
+                .write_all(
+                    b"HTTP/1.1 429 Too Many Requests\r\n\
+                      Retry-After: \xef\xbc\x91\xef\xbc\x92\r\n\
+                      Content-Length: 0\r\n\
+                      Connection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            stream.flush().await.unwrap();
+            let _ = stream.shutdown().await;
+        }
+    });
+
+    let client = LaunchpadClient::new(None)
+        .with_base_url(format!("http://{addr}"))
+        .with_max_retries(0);
+    for path in ["/json", "/empty", "/location"] {
+        let err = retry_after_request(&client, path).await.expect_err("429");
+        assert_eq!(rate_limit_seconds(err), None, "{path}");
+    }
+    server.await.unwrap();
 }
 
 #[tokio::test]

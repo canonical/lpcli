@@ -2368,7 +2368,10 @@ async fn current_person(client: &LaunchpadClient) -> Result<Person> {
 
     let root: ServiceRoot = client.get("").await?;
     let me_link = root.me_link.ok_or(LpError::NotAuthenticated)?;
-    client.get_url(&me_link).await
+    client.ensure_same_api_origin(&me_link, "me_link")?;
+    let me: Person = client.get_url(&me_link).await?;
+    client.ensure_same_api_origin(&me.self_link, "person self_link")?;
+    Ok(me)
 }
 
 /// List the security keys registered with the authenticated account, most
@@ -5564,5 +5567,55 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("No hardware-bound grant"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn list_registered_authenticators_rejects_cross_origin_me_links() {
+        let mut api = mockito::Server::new_async().await;
+        let mut foreign = mockito::Server::new_async().await;
+        let api_base = api.url();
+        let foreign_base = foreign.url();
+
+        let never_foreign = foreign
+            .mock("GET", Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+
+        let root_cross = api
+            .mock("GET", "/")
+            .with_body(json!({"me_link": format!("{foreign_base}/people/+me")}).to_string())
+            .expect(1)
+            .create_async()
+            .await;
+        let client = LaunchpadClient::new(None).with_base_url(api_base.clone());
+        let err = list_registered_authenticators(&client).await.unwrap_err();
+        assert!(err.to_string().contains("cross-origin"), "{err}");
+        root_cross.assert_async().await;
+
+        let root_ok = api
+            .mock("GET", "/")
+            .with_body(json!({"me_link": format!("{api_base}/people/+me")}).to_string())
+            .expect(1)
+            .create_async()
+            .await;
+        let person_bad_self = api
+            .mock("GET", "/people/+me")
+            .with_body(
+                json!({
+                    "name": "alice",
+                    "self_link": format!("{foreign_base}/~alice"),
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let err = list_registered_authenticators(&client).await.unwrap_err();
+        assert!(err.to_string().contains("cross-origin"), "{err}");
+
+        root_ok.assert_async().await;
+        person_bad_self.assert_async().await;
+        never_foreign.assert_async().await;
     }
 }

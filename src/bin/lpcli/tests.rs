@@ -892,6 +892,16 @@ fn mutations_never_use_anonymous_fallback() {
         vec!["bug", "add-comment", "--bug-id", "59", "--message", "test"],
         vec![
             "bug",
+            "edit-comment",
+            "--bug-id",
+            "59",
+            "--comment-index",
+            "1",
+            "--message",
+            "test",
+        ],
+        vec![
+            "bug",
             "delete-comment",
             "--bug-id",
             "59",
@@ -4901,6 +4911,7 @@ mod output_layer {
             logged_in,
             username: username.map(str::to_string),
             hardware_account: hardware_account.map(str::to_string),
+            hardware_error: None,
         }
     }
 
@@ -4954,6 +4965,40 @@ mod output_layer {
                 );
             }
         }
+    }
+
+    #[test]
+    fn status_reports_hardware_grant_load_error_without_classic_fallback() {
+        let auth = status::AuthStatus {
+            logged_in: false,
+            username: None,
+            hardware_account: None,
+            hardware_error: Some("Corrupt hardware grant JSON".into()),
+        };
+        let report = status_report(&online(), &auth);
+        assert_eq!(
+            report.json["lpcli"]["authentication"],
+            serde_json::json!({
+                "credentials": "hardware_token",
+                "account": null,
+                "verified": false,
+                "error": "Corrupt hardware grant JSON",
+            })
+        );
+        let plain = render(&report, OutputMode::Plain);
+        assert!(
+            plain.contains("Hardware-bound grant could not be loaded."),
+            "{plain}"
+        );
+        assert!(
+            plain.contains("Reason: Corrupt hardware grant JSON"),
+            "{plain}"
+        );
+        let rich = render(&report, OutputMode::Rich);
+        assert!(
+            rich.contains("Hardware-bound grant could not be loaded."),
+            "{rich}"
+        );
     }
 }
 
@@ -5275,6 +5320,386 @@ fn cli_bug_watches_and_tasks_short_bug_id_flags() {
     assert_eq!(bug_id, 2174521);
 }
 
+// -----------------------------------------------------------------------
+// bug search
+// -----------------------------------------------------------------------
+
+/// `bug search --assignee` (or `-a`) is carried through to the search
+/// parameters, with or without the leading `~`, or as an API person URL.
+#[test]
+fn cli_bug_search_accepts_assignee() {
+    let long = Cli::try_parse_from(["lpcli", "bug", "search", "--assignee", "enr0n"]).unwrap();
+    validate_cli(&long).unwrap();
+    let Command::Bug(BugCommand::Search { assignee, .. }) = long.command else {
+        panic!("expected search");
+    };
+    assert_eq!(assignee.as_deref(), Some("enr0n"));
+
+    let short = Cli::try_parse_from(["lpcli", "bug", "search", "-a", "~enr0n"]).unwrap();
+    validate_cli(&short).unwrap();
+    let Command::Bug(BugCommand::Search { assignee, .. }) = short.command else {
+        panic!("expected search");
+    };
+    assert_eq!(assignee.as_deref(), Some("~enr0n"));
+
+    let url_cli = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "search",
+        "--assignee",
+        "https://api.launchpad.net/devel/~enr0n",
+    ])
+    .unwrap();
+    validate_cli(&url_cli).unwrap();
+
+    let unfiltered = Cli::try_parse_from(["lpcli", "bug", "search"]).unwrap();
+    validate_cli(&unfiltered).unwrap();
+    let Command::Bug(BugCommand::Search { assignee, .. }) = unfiltered.command else {
+        panic!("expected search");
+    };
+    assert!(assignee.is_none());
+}
+
+/// `bug search --status` is repeatable, accepts comma-separated lists with
+/// optional whitespace around commas, matches case-insensitively with
+/// Launchpad display spellings, and accepts the two search-only filters.
+#[test]
+fn cli_bug_search_accepts_repeated_and_comma_separated_statuses() {
+    fn display(statuses: &[BugSearchStatus]) -> Vec<String> {
+        statuses.iter().map(ToString::to_string).collect()
+    }
+
+    let repeated = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "search",
+        "--status",
+        "confirmed",
+        "--status",
+        "in-progress",
+    ])
+    .unwrap();
+    let Command::Bug(BugCommand::Search { status, .. }) = repeated.command else {
+        panic!("expected search");
+    };
+    assert_eq!(display(&status), ["Confirmed", "In Progress"]);
+
+    let comma_with_spaces = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "search",
+        "--status",
+        "new, confirmed, In Progress, Won't Fix",
+    ])
+    .unwrap();
+    let Command::Bug(BugCommand::Search { status, .. }) = comma_with_spaces.command else {
+        panic!("expected search");
+    };
+    assert_eq!(
+        display(&status),
+        ["New", "Confirmed", "In Progress", "Won't Fix"]
+    );
+
+    let all_15 = [
+        ("new", "New"),
+        ("incomplete", "Incomplete"),
+        ("opinion", "Opinion"),
+        ("invalid", "Invalid"),
+        ("wont-fix", "Won't Fix"),
+        ("expired", "Expired"),
+        ("confirmed", "Confirmed"),
+        ("triaged", "Triaged"),
+        ("in-progress", "In Progress"),
+        ("deferred", "Deferred"),
+        ("fix-committed", "Fix Committed"),
+        ("fix-released", "Fix Released"),
+        ("does-not-exist", "Does Not Exist"),
+        ("incomplete-with-response", "Incomplete (with response)"),
+        ("Incomplete (with response)", "Incomplete (with response)"),
+        (
+            "incomplete-without-response",
+            "Incomplete (without response)",
+        ),
+        (
+            "Incomplete (without response)",
+            "Incomplete (without response)",
+        ),
+    ];
+    for (input, expected) in all_15 {
+        let parsed = Cli::try_parse_from(["lpcli", "bug", "search", "--status", input])
+            .unwrap_or_else(|e| {
+                panic!("'{input}' must parse for bug search: {e}");
+            });
+        let Command::Bug(BugCommand::Search { status, .. }) = parsed.command else {
+            panic!("expected search");
+        };
+        assert_eq!(display(&status), [expected], "input '{input}'");
+    }
+
+    let unfiltered = Cli::try_parse_from(["lpcli", "bug", "search"]).unwrap();
+    let Command::Bug(BugCommand::Search { status, .. }) = unfiltered.command else {
+        panic!("expected search");
+    };
+    assert!(status.is_empty());
+}
+
+/// An unknown or empty search status is a usage error (exit code 2), not a
+/// Launchpad 400.
+#[test]
+fn cli_bug_search_rejects_unknown_status() {
+    for invalid in [
+        "In-Progressing",
+        "unknown",
+        "Unknown",
+        "",
+        "   ",
+        "confirmed,",
+    ] {
+        let error =
+            Cli::try_parse_from(["lpcli", "bug", "search", "--status", invalid]).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::InvalidValue,
+            "input '{invalid}'"
+        );
+        assert_eq!(error.exit_code(), 2, "input '{invalid}'");
+    }
+}
+
+// -----------------------------------------------------------------------
+// bug status vocabulary
+// -----------------------------------------------------------------------
+
+/// Every documented spelling of a status selects the same variant, and the
+/// display form sent to Launchpad is unchanged.
+#[test]
+fn cli_bug_status_accepts_kebab_and_launchpad_spellings() {
+    let cases: &[(&[&str], BugTaskStatus, &str)] = &[
+        (
+            &["incomplete", "Incomplete", "INCOMPLETE"],
+            BugTaskStatus::Incomplete,
+            "Incomplete",
+        ),
+        (
+            &[
+                "in-progress",
+                "In-Progress",
+                "IN-PROGRESS",
+                "in progress",
+                "In Progress",
+            ],
+            BugTaskStatus::InProgress,
+            "In Progress",
+        ),
+        (
+            &["deferred", "Deferred", "DEFERRED"],
+            BugTaskStatus::Deferred,
+            "Deferred",
+        ),
+        (
+            &[
+                "fix-committed",
+                "Fix-Committed",
+                "fix committed",
+                "Fix Committed",
+            ],
+            BugTaskStatus::FixCommitted,
+            "Fix Committed",
+        ),
+        (
+            &["wont-fix", "Wont-Fix", "won't fix", "Won't Fix", "WONT FIX"],
+            BugTaskStatus::WontFix,
+            "Won't Fix",
+        ),
+        (
+            &["fix released", "Fix Released"],
+            BugTaskStatus::FixReleased,
+            "Fix Released",
+        ),
+        (
+            &["does-not-exist", "does not exist", "Does Not Exist"],
+            BugTaskStatus::DoesNotExist,
+            "Does Not Exist",
+        ),
+    ];
+    for &(spellings, expected, display) in cases {
+        for spelling in spellings {
+            let cli = Cli::try_parse_from([
+                "lpcli",
+                "bug",
+                "set-status",
+                "--bug-id",
+                "1",
+                "--target",
+                "curl",
+                "--series",
+                "noble",
+                "--status",
+                spelling,
+            ])
+            .unwrap_or_else(|error| panic!("'{spelling}' must parse for set-status: {error}"));
+            let Command::Bug(BugCommand::SetStatus { status, .. }) = cli.command else {
+                panic!("expected set-status");
+            };
+            assert_eq!(status, expected, "spelling '{spelling}'");
+            assert_eq!(status.to_string(), display, "spelling '{spelling}'");
+            assert_eq!(bugs::BugTaskStatus::from(status).to_string(), display);
+
+            let add_cli = Cli::try_parse_from([
+                "lpcli", "bug", "add-task", "--bug-id", "1", "--status", spelling,
+            ])
+            .unwrap_or_else(|error| panic!("'{spelling}' must parse for add-task: {error}"));
+            let Command::Bug(BugCommand::AddTask {
+                status: Some(status),
+                ..
+            }) = add_cli.command
+            else {
+                panic!("expected add-task with status");
+            };
+            assert_eq!(status, expected, "add-task spelling '{spelling}'");
+        }
+    }
+    assert!(crate::output::status_style("Does Not Exist").is_some());
+}
+
+/// Every writable `bug_task` status Launchpad defines accepts its kebab-case
+/// spelling and maps to the exact Launchpad API string.
+#[test]
+fn cli_bug_status_accepts_every_launchpad_status() {
+    let launchpad = [
+        ("new", BugTaskStatus::New, "New"),
+        ("incomplete", BugTaskStatus::Incomplete, "Incomplete"),
+        ("opinion", BugTaskStatus::Opinion, "Opinion"),
+        ("invalid", BugTaskStatus::Invalid, "Invalid"),
+        ("wont-fix", BugTaskStatus::WontFix, "Won't Fix"),
+        ("expired", BugTaskStatus::Expired, "Expired"),
+        ("confirmed", BugTaskStatus::Confirmed, "Confirmed"),
+        ("triaged", BugTaskStatus::Triaged, "Triaged"),
+        ("in-progress", BugTaskStatus::InProgress, "In Progress"),
+        ("deferred", BugTaskStatus::Deferred, "Deferred"),
+        (
+            "fix-committed",
+            BugTaskStatus::FixCommitted,
+            "Fix Committed",
+        ),
+        ("fix-released", BugTaskStatus::FixReleased, "Fix Released"),
+        (
+            "does-not-exist",
+            BugTaskStatus::DoesNotExist,
+            "Does Not Exist",
+        ),
+    ];
+    for (name, expected, display) in launchpad {
+        let cli = Cli::try_parse_from([
+            "lpcli", "bug", "add-task", "--bug-id", "1", "--status", name,
+        ])
+        .unwrap_or_else(|error| panic!("'{name}' must parse: {error}"));
+        let Command::Bug(BugCommand::AddTask { status, .. }) = cli.command else {
+            panic!("expected add-task");
+        };
+        let parsed = status.unwrap_or_else(|| panic!("'{name}' must select a status"));
+        assert_eq!(parsed, expected, "'{name}'");
+        assert_eq!(parsed.to_string(), display, "'{name}'");
+        assert_eq!(
+            bugs::BugTaskStatus::from(parsed).to_string(),
+            display,
+            "'{name}'"
+        );
+    }
+}
+
+/// Search-only filters and read-only `Unknown` must be rejected locally as
+/// usage errors (exit code 2) rather than triggering HTTP 400 or partial
+/// mutations on `bug add-task` / `bug set-status`.
+#[test]
+fn cli_bug_status_rejects_search_only_and_unwritable_statuses() {
+    for invalid in [
+        "incomplete-with-response",
+        "Incomplete (with response)",
+        "incomplete-without-response",
+        "Incomplete (without response)",
+        "unknown",
+        "Unknown",
+    ] {
+        let set_err = Cli::try_parse_from([
+            "lpcli",
+            "bug",
+            "set-status",
+            "--bug-id",
+            "1",
+            "--target",
+            "curl",
+            "--series",
+            "noble",
+            "--status",
+            invalid,
+        ])
+        .unwrap_err();
+        assert_eq!(
+            set_err.kind(),
+            clap::error::ErrorKind::InvalidValue,
+            "set-status {invalid}"
+        );
+        assert_eq!(set_err.exit_code(), 2, "set-status {invalid}");
+
+        let add_err = Cli::try_parse_from([
+            "lpcli", "bug", "add-task", "--bug-id", "1", "--status", invalid,
+        ])
+        .unwrap_err();
+        assert_eq!(
+            add_err.kind(),
+            clap::error::ErrorKind::InvalidValue,
+            "add-task {invalid}"
+        );
+        assert_eq!(add_err.exit_code(), 2, "add-task {invalid}");
+    }
+}
+
+/// An unknown status is a usage error (exit code 2), not a Launchpad 400.
+#[test]
+fn cli_bug_status_rejects_unknown_spelling() {
+    let error = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "set-status",
+        "--bug-id",
+        "1",
+        "--target",
+        "curl",
+        "--series",
+        "noble",
+        "--status",
+        "In-Progressing",
+    ])
+    .unwrap_err();
+    assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+}
+
+#[test]
+fn cli_bug_search_rejects_invalid_assignee() {
+    for bad in [
+        "",
+        "   ",
+        "~",
+        "~~enr0n",
+        ".",
+        "..",
+        "a/b",
+        "https://launchpad.net/~enr0n",
+        "https://user:secretpw@api.launchpad.net/devel/~enr0n",
+        "https://evil.example/devel/~enr0n",
+        "https://api.launchpad.net/devel/~enr0n?x=1",
+        "https://api.launchpad.net/devel/bugs/1",
+    ] {
+        let cli = Cli::try_parse_from(["lpcli", "bug", "search", "--assignee", bad]).unwrap();
+        let err = validate_cli(&cli).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue, "{bad:?}");
+        assert_eq!(err.exit_code(), 2, "{bad:?}");
+        let msg = err.to_string();
+        assert!(!msg.contains("secretpw"), "{msg}");
+    }
+}
+
 #[rustfmt::skip]
 #[test]
 fn find_task_to_link_without_selector_auto_links_single_task() {
@@ -5417,6 +5842,100 @@ fn cli_bug_set_description_requires_description_or_file() {
     assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
 }
 
+/// `--message-file -` is accepted by `add-comment` and `edit-comment`, and each
+/// command requires exactly one of `--message` and `--message-file`.
+#[test]
+fn cli_bug_comment_text_sources_require_exactly_one() {
+    let add = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "add-comment",
+        "-b",
+        "42",
+        "--message-file",
+        "-",
+    ])
+    .unwrap();
+    let Command::Bug(BugCommand::AddComment {
+        message,
+        message_file,
+        ..
+    }) = add.command
+    else {
+        panic!("expected add-comment");
+    };
+    assert!(message.is_none());
+    assert_eq!(message_file.as_deref(), Some("-"));
+
+    let edit = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "edit-comment",
+        "-b",
+        "42",
+        "-c",
+        "1",
+        "--message-file",
+        "-",
+    ])
+    .unwrap();
+    let Command::Bug(BugCommand::EditComment {
+        message,
+        message_file,
+        ..
+    }) = edit.command
+    else {
+        panic!("expected edit-comment");
+    };
+    assert!(message.is_none());
+    assert_eq!(message_file.as_deref(), Some("-"));
+
+    for argv in [
+        vec!["lpcli", "bug", "add-comment", "-b", "42"],
+        vec!["lpcli", "bug", "edit-comment", "-b", "42", "-c", "1"],
+    ] {
+        let err = Cli::try_parse_from(&argv).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument,
+            "{argv:?}"
+        );
+    }
+    for argv in [
+        vec![
+            "lpcli",
+            "bug",
+            "add-comment",
+            "-b",
+            "42",
+            "-m",
+            "text",
+            "--message-file",
+            "comment.txt",
+        ],
+        vec![
+            "lpcli",
+            "bug",
+            "edit-comment",
+            "-b",
+            "42",
+            "-c",
+            "1",
+            "-m",
+            "text",
+            "--message-file",
+            "comment.txt",
+        ],
+    ] {
+        let err = Cli::try_parse_from(&argv).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            clap::error::ErrorKind::ArgumentConflict,
+            "{argv:?}"
+        );
+    }
+}
+
 /// Passing both `--description` and `--description-file` is an error.
 #[test]
 fn cli_bug_set_description_rejects_description_and_file_together() {
@@ -5435,24 +5954,24 @@ fn cli_bug_set_description_rejects_description_and_file_together() {
     assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
 }
 
-/// `read_description_file` reads the file contents verbatim, including
-/// newlines and unicode text.
+/// `read_text_file` reads the file contents verbatim, including newlines and
+/// unicode text.
 #[test]
-fn read_description_file_reads_file_contents() {
+fn read_text_file_reads_file_contents() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("description.txt");
     std::fs::write(&path, "line one\nline two ✓\n").unwrap();
 
-    let text =
-        read_description_file(path.to_str().unwrap()).expect("reading the file should succeed");
+    let text = read_text_file(path.to_str().unwrap(), "description")
+        .expect("reading the file should succeed");
     assert_eq!(text, "line one\nline two ✓\n");
 }
 
-/// `read_description_file` reports a helpful error naming the path for a
-/// missing file (mirroring the attachment-reader error pattern).
+/// `read_text_file` reports a helpful error naming the path for a missing file
+/// (mirroring the attachment-reader error pattern).
 #[test]
-fn read_description_file_missing_file_is_an_error() {
-    let err = read_description_file("/nonexistent/description.txt").unwrap_err();
+fn read_text_file_missing_file_is_an_error() {
+    let err = read_text_file("/nonexistent/description.txt", "description").unwrap_err();
     let msg = err.to_string();
     assert!(
         msg.contains("Failed to read description file '/nonexistent/description.txt'"),
@@ -5485,6 +6004,7 @@ fn resolve_new_description_reads_file() {
 fn resolve_new_description_rejects_empty_text() {
     let err = resolve_new_description(Some(String::new()), None).unwrap_err();
     assert!(err.to_string().contains("must not be empty"), "msg: {err}");
+    assert_eq!(err.exit_code(), 2, "{err}");
 }
 
 /// `resolve_new_description` rejects a whitespace-only `--description` value.
@@ -5492,6 +6012,7 @@ fn resolve_new_description_rejects_empty_text() {
 fn resolve_new_description_rejects_whitespace_only_text() {
     let err = resolve_new_description(Some("  \n\t".into()), None).unwrap_err();
     assert!(err.to_string().contains("must not be empty"), "msg: {err}");
+    assert_eq!(err.exit_code(), 2, "{err}");
 }
 
 /// `resolve_new_description` rejects an empty description file, so an empty
@@ -5504,26 +6025,213 @@ fn resolve_new_description_rejects_empty_file() {
 
     let err = resolve_new_description(None, Some(path.to_str().unwrap())).unwrap_err();
     assert!(err.to_string().contains("must not be empty"), "msg: {err}");
+    assert_eq!(err.exit_code(), 2, "{err}");
 }
 
-/// `read_description_from_reader` reads stdin-style input verbatim.
+/// `resolve_new_comment` accepts inline `--message` text and reads
+/// `--message-file` verbatim, including quotes and newlines.
 #[test]
-fn read_description_from_reader_reads_input() {
+fn resolve_new_comment_accepts_inline_and_file_text() {
+    let inline = resolve_new_comment(Some("It's fixed.".into()), None)
+        .expect("inline text should be accepted");
+    assert_eq!(inline, "It's fixed.");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("comment.txt");
+    std::fs::write(&path, "It's fixed:\n\n  cannot reproduce\n").unwrap();
+    let from_file = resolve_new_comment(None, Some(path.to_str().unwrap()))
+        .expect("file input should be accepted");
+    assert_eq!(from_file, "It's fixed:\n\n  cannot reproduce\n");
+}
+
+/// `resolve_new_comment` rejects empty input, so an empty file or pipe cannot
+/// post or replace a comment with blank text.
+#[test]
+fn resolve_new_comment_rejects_empty_text_and_files() {
+    let err = resolve_new_comment(Some(" \n\t".into()), None).unwrap_err();
+    assert!(err.to_string().contains("must not be empty"), "msg: {err}");
+    assert_eq!(err.exit_code(), 2, "{err}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty.txt");
+    std::fs::write(&path, "").unwrap();
+    let err = resolve_new_comment(None, Some(path.to_str().unwrap())).unwrap_err();
+    assert!(err.to_string().contains("must not be empty"), "msg: {err}");
+    assert_eq!(err.exit_code(), 2, "{err}");
+
+    // Attachment-only `add-comment` permits an empty comment string.
+    assert_eq!(
+        resolve_new_comment_with_attachment(Some(String::new()), None, true).unwrap(),
+        ""
+    );
+}
+
+/// `resolve_new_comment` reports a missing message file by flag-appropriate
+/// name, not as a description file.
+#[test]
+fn resolve_new_comment_missing_file_names_the_comment() {
+    let err = resolve_new_comment(None, Some("/nonexistent/comment.txt")).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Failed to read comment file '/nonexistent/comment.txt'"),
+        "msg: {err}"
+    );
+}
+
+/// A `--message-file -` source reads standard input verbatim, quotes included.
+#[test]
+fn read_text_source_stdin_dash_reads_comment() {
     use std::io::Cursor;
 
-    let text = read_description_from_reader(Cursor::new(b"piped description\n".to_vec()))
+    let text = read_text_source("-", "comment", Cursor::new(b"It's piped.\n".to_vec()))
+        .expect("stdin should be accepted");
+    assert_eq!(text, "It's piped.\n");
+}
+
+/// `comment_indexes` falls back to each message's collection position when
+/// Launchpad sends no `index`, and includes deleted comments so later
+/// positions do not shift.
+#[test]
+fn comment_indexes_fall_back_to_collection_position() {
+    let base = "https://api.launchpad.net/devel/bugs/42";
+    let entries = vec![
+        serde_json::json!({"self_link": format!("{base}/comments/0")}),
+        serde_json::json!({
+            "self_link": format!("{base}/comments/1"),
+            "date_deleted": "2026-01-04T00:00:00+00:00",
+        }),
+        serde_json::json!({"self_link": format!("{base}/comments/2")}),
+    ];
+
+    assert_eq!(comment_indexes(&entries), vec![0, 1, 2]);
+}
+
+/// `comment_indexes` prefers an explicit Launchpad `index` member when one is
+/// present, including on a deleted comment.
+#[test]
+fn comment_indexes_prefer_launchpad_index() {
+    let base = "https://api.launchpad.net/devel/bugs/42";
+    let entries = vec![
+        serde_json::json!({"self_link": format!("{base}/comments/0"), "index": 0}),
+        serde_json::json!({
+            "self_link": format!("{base}/comments/7"),
+            "index": 7,
+            "date_deleted": "2026-01-04T00:00:00+00:00",
+        }),
+        serde_json::json!({"self_link": format!("{base}/comments/8"), "index": 8}),
+    ];
+
+    assert_eq!(comment_indexes(&entries), vec![0, 7, 8]);
+}
+
+/// `read_text_from_reader` reads stdin-style input verbatim.
+#[test]
+fn read_text_from_reader_reads_input() {
+    use std::io::Cursor;
+
+    let text = read_text_from_reader(Cursor::new(b"piped description\n".to_vec()))
         .expect("reading should succeed");
     assert_eq!(text, "piped description\n");
 }
 
-/// `read_description_from_reader` surfaces non-UTF-8 input as an I/O error.
+/// `read_text_from_reader` surfaces non-UTF-8 input as an I/O error.
 #[test]
-fn read_description_from_reader_rejects_non_utf8() {
+fn read_text_from_reader_rejects_non_utf8() {
     use std::io::Cursor;
 
-    let err = read_description_from_reader(Cursor::new(vec![0xff, 0xfe, 0x41]))
+    let err = read_text_from_reader(Cursor::new(vec![0xff, 0xfe, 0x41]))
         .expect_err("non-UTF-8 input should be an error");
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn read_text_source_bounded_enforces_size_limit_for_files_and_stdin() {
+    use std::io::Cursor;
+
+    let err_stdin =
+        read_text_source_bounded("-", "comment", Cursor::new(b"123456".to_vec()), 5).unwrap_err();
+    assert_eq!(err_stdin.exit_code(), 2, "{err_stdin}");
+    assert!(
+        err_stdin.to_string().contains("exceeds the maximum"),
+        "{err_stdin}"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.txt");
+    std::fs::write(&path, "123456").unwrap();
+    let err_file = read_text_source_bounded(
+        path.to_str().unwrap(),
+        "comment",
+        Cursor::new(Vec::new()),
+        5,
+    )
+    .unwrap_err();
+    assert_eq!(err_file.exit_code(), 2, "{err_file}");
+    assert!(
+        err_file.to_string().contains("exceeds the maximum"),
+        "{err_file}"
+    );
+}
+
+#[tokio::test]
+async fn prepare_bug_command_enforces_no_input_tty_and_validates_before_auth() {
+    let tty_err = prepare_bug_command(
+        BugCommand::EditComment {
+            bug_id: 42,
+            comment_index: 1,
+            message: None,
+            message_file: Some("-".into()),
+        },
+        true,
+        true,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(tty_err.exit_code(), 2, "{tty_err}");
+
+    let missing_file_err = prepare_bug_command(
+        BugCommand::AddComment {
+            bug_id: 42,
+            message: None,
+            message_file: Some("/nonexistent/comment.txt".into()),
+            attachment_file: None,
+            attachment_url: None,
+            attachment_description: None,
+            attachment_type: None,
+        },
+        true,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(missing_file_err, lpcli::error::LpError::Io(_)));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ok.txt");
+    std::fs::write(&path, "Resolved early\n").unwrap();
+    let prepared = prepare_bug_command(
+        BugCommand::EditComment {
+            bug_id: 42,
+            comment_index: 1,
+            message: None,
+            message_file: Some(path.to_str().unwrap().into()),
+        },
+        true,
+        true,
+    )
+    .await
+    .unwrap();
+    match prepared {
+        BugCommand::EditComment {
+            message,
+            message_file,
+            ..
+        } => {
+            assert_eq!(message.as_deref(), Some("Resolved early\n"));
+            assert!(message_file.is_none());
+        }
+        _ => panic!("expected EditComment"),
+    }
 }
 
 // skills command (embedded agent skill documentation)

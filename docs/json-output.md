@@ -70,11 +70,12 @@ are placed under `lpcli` and are never added to Launchpad entries.
 | Command | Top-level members |
 |---|---|
 | `bug show` | `bug`, `bug_tasks`, `attachments`, `lpcli.attachment_download_urls` |
-| `bug comments` | `messages`, `attachments`, `lpcli.attachment_download_urls` |
+| `bug comments` | `messages`, `attachments`, `lpcli.attachment_download_urls`, `lpcli.comment_indexes` |
 | `bug attachments` | `attachments`, `lpcli.attachment_download_urls` |
 | `bug watches` | `bug_watches`, `bug_tasks`, `lpcli.linked_bug_tasks` |
 | `bug link-remote` | `bug_task`, `bug_watch` |
 | `git comments` | `all_comments`, `inline_comments`, `lpcli.inline_comment_locations` |
+| `snap show --last-build` | `snap`, `completed_builds` (a page with at most one entry) |
 | `queue info` | `package_upload`, `binary_properties`, `logs` (rejected uploads only), `lpcli.archive`, `lpcli.series` |
 | `queue download` | `package_upload`, `source_file_urls` or `binary_file_urls`, `lpcli` (archive, series, output directory, per-file `downloads`, `downloaded`, `failed`) |
 | `package download` | `source_package_publishing_history`, `lpcli` (`source_file_urls`, output directory, per-file `downloads`, `downloaded`, `failed`) |
@@ -82,6 +83,14 @@ are placed under `lpcli` and are never added to Launchpad entries.
 | `package builds` | `source_publications`, `builds`, `lpcli` (`archive`, `series`, `complete`, `sources`) |
 | `package build logs` | `builds`, `lpcli` (`archive`, `series`, `complete`, `output_directory`, `downloads`, `downloaded`, `skipped_no_log`, `failed`) |
 | `package build retry` | `builds`, `lpcli` (`archive`, `series`, `dry_run`, `cancelled`, `eligible`, `retried`, `skipped`, `saved_logs`, `failures`) |
+
+`lpcli.comment_indexes` is an array of comment indices in the same order as
+`bug comments` `messages.entries`, including deleted comments, which Launchpad
+keeps in the collection. An index is the message's collection position, equal to
+the `/comments/<index>` suffix in its `self_link` and the rich `#N` label; an
+`index` member in the message entry takes precedence when Launchpad sends one.
+`bug comments --format tsv` prints the same value in its trailing column,
+`comment_index`, and `delete-comment` / `edit-comment` accept it directly.
 
 `package builds` prints `builds.entries` from the `getBuilds` entries of the
 listed source publications, in source and architecture order. `--arch`,
@@ -104,8 +113,13 @@ eligible preview entries during `--dry-run` / cancelled runs) alongside
 `status` prints:
 
 ```json
-{"lpcli": {"authentication": {"credentials": "oauth", "account": "someone", "verified": true}, "server": {"reachable": true}}}
+{"lpcli": {"authentication": {"credentials": "oauth", "account": "someone", "verified": true}, "server": {"reachable": true, "http_status": 200, "resource_type_link": "https://api.launchpad.net/devel/#service-root", "error": null}}}
 ```
+
+When a stored hardware-bound grant exists or is configured but cannot be
+loaded, `lpcli.authentication` preserves hardware-grant precedence without
+falling back to classic credentials and includes an optional `"error"` string
+(`{"credentials": "hardware_token", "account": null, "verified": false, "error": "..."}`).
 
 Commands without a corresponding Launchpad JSON resource place their data
 under `lpcli`.
@@ -133,10 +147,11 @@ PINs, or FIDO assertions.
 
 `--fields name,title,web_link` keeps only the named Launchpad attributes in
 each Launchpad entry, that is, each object with a `self_link` or
-`resource_type_link`. Collection keys such as `total_size`, `start`, and
-`next_collection_link` are retained, and the `lpcli` member is left unchanged.
-Selected values are unchanged. Unknown fields are omitted rather than created
-as `null`.
+`resource_type_link` (excluding collection pages, which carry an `entries`
+array without a `self_link` and are traversed like wrappers). Collection keys
+such as `total_size`, `start`, and `next_collection_link` are retained, and the
+`lpcli` member is left unchanged. Selected values are unchanged. Unknown fields
+are omitted rather than created as `null`.
 
 Field names must be Launchpad attribute names (ASCII letters, digits, and
 underscores). `--fields` requires JSON output; combining it with
