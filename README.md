@@ -43,6 +43,14 @@ applications can build on the same type-safe API wrappers.
 
 ## Installation
 
+### From crates.io
+
+```bash
+cargo install --locked lpcli
+# Or, for an anonymous public-read-only CLI without OAuth/keyring/FIDO2 deps:
+cargo install --locked --no-default-features lpcli
+```
+
 ### From source
 
 ```bash
@@ -1054,7 +1062,7 @@ Add it to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-lpcli = { git = "https://github.com/canonical/lpcli" }
+lpcli = "0.6"
 tokio = { version = "1", features = ["full"] }
 ```
 
@@ -1071,7 +1079,7 @@ hardware-bound tokens, personal access tokens, and mutation commands/APIs.
 
 ```toml
 [dependencies]
-lpcli = { git = "https://github.com/canonical/lpcli", default-features = false }
+lpcli = { version = "0.6", default-features = false }
 ```
 
 ```rust
@@ -1132,7 +1140,7 @@ use lpcli::{bugs, client::LaunchpadClient};
 
 #[tokio::main]
 async fn main() -> lpcli::error::Result<()> {
-    let lp = LaunchpadClient::new(None);
+    let lp = LaunchpadClient::anonymous();
     let bug = bugs::get_bug_raw(&lp, 123456).await?;
     println!("Bug #{}: {}", bug.value.id, bug.value.title);
     println!("{}", bug.raw["web_link"]);
@@ -1187,6 +1195,7 @@ async fn main() -> lpcli::error::Result<()> {
 ## Project Structure
 
 ```
+build.rs            — Reserves a 4 MiB stack for Windows builds of the lpcli binary
 src/
   lib.rs            — Public library crate root; exposes the API modules
   auth.rs           — OAuth 1.0a login flow and credential persistence

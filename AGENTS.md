@@ -22,6 +22,7 @@ access-token coordination are currently implemented on Linux.
 
 ## Folder Structure
 
+- `build.rs`: reserves a 4 MiB stack for Windows builds of the `lpcli` binary.
 - `src/lib.rs`: public library crate root and API module declarations.
 - `src/`: reusable API wrappers, HTTP client, authentication, downloads, and errors.
 - `src/hardware_tokens.rs`: hardware-bound grants, token minting, cache, and coordination.
