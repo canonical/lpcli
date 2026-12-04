@@ -30,7 +30,7 @@ applications can build on the same type-safe API wrappers.
 ## Requirements
 
 - Ubuntu Linux (other Linux distributions may also work).
-- For source builds: Rust 1.97 or newer and native build tools, including a C
+- For source builds: Rust 1.97.1 or newer and native build tools, including a C
   compiler, Make, CMake, and pkg-config. The provided development container uses
   Ubuntu 26.04 and Rust 1.97.
 - HTTPS access to Launchpad; the HTTP client uses Rustls and system certificate
@@ -560,9 +560,9 @@ lpcli bug mark-duplicate --bug-id 123456 --duplicate-of 654321
 lpcli bug unmark-duplicate --bug-id 123456
 
 # Change the status of a bug task (--target is the name shown by 'lpcli bug tasks';
-# status values are kebab-case: new, incomplete, confirmed, triaged, in-progress,
-# deferred, fix-committed, fix-released, invalid, wont-fix, opinion, expired,
-# does-not-exist)
+# status values are case-insensitive and accept kebab-case or Launchpad display
+# spellings: new, incomplete, confirmed, triaged, in-progress, deferred,
+# fix-committed, fix-released, invalid, wont-fix, opinion, expired, does-not-exist)
 lpcli bug set-status --bug-id 123456 --target curl \
     --series noble --status in-progress
 
@@ -1060,12 +1060,26 @@ tokio = { version = "1", features = ["full"] }
 
 ### Unauthenticated usage
 
+Library and CLI users who only read public Launchpad data can opt out of the
+default `authentication` feature (`default-features = false` or
+`cargo build --locked --release --no-default-features`) to omit the OAuth,
+keyring, and hardware-token dependencies and compile out mutation APIs while
+still retaining public read wrappers and an anonymous-only `lpcli` binary.
+`LaunchpadClient::anonymous()` (or `LaunchpadClient::default()`) works in either
+feature configuration. The default `authentication` feature enables OAuth,
+hardware-bound tokens, personal access tokens, and mutation commands/APIs.
+
+```toml
+[dependencies]
+lpcli = { git = "https://github.com/canonical/lpcli", default-features = false }
+```
+
 ```rust
 use lpcli::{client::LaunchpadClient, bugs};
 
 #[tokio::main]
 async fn main() -> lpcli::error::Result<()> {
-    let lp = LaunchpadClient::new(None);
+    let lp = LaunchpadClient::anonymous();
     let bug = bugs::get_bug(&lp, 123456).await?;
     println!("Bug #{}: {}", bug.id, bug.title);
     Ok(())
@@ -1096,6 +1110,14 @@ async fn main() -> lpcli::error::Result<()> {
     Ok(())
 }
 ```
+
+### Download progress
+
+Use `download::MilestoneProgress` to report at fixed byte intervals, such as
+every 4 MiB. Pass `progress.callback()` to `download_to_file_with_progress` or
+`download_public_to_file_with_progress`, then call `progress.finish(bytes)`
+with the returned byte count to report any remaining progress after success.
+The reporter receives the bytes written and the content length when available.
 
 ### Exact Launchpad JSON
 
@@ -1187,6 +1209,7 @@ src/
   download.rs       — File download utilities
   access_tokens.rs  — Personal access tokens
   status.rs         — Server status and connectivity checks
+  time.rs           — RFC 3339 timestamp helpers
   error.rs          — LpError type
 
   bin/
@@ -1233,6 +1256,11 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --all-features
 cargo build --locked --all-targets --all-features
 cargo test --locked --all-targets --all-features
 cargo test --locked --doc
+cargo clippy --locked --no-default-features --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --no-default-features
+cargo build --locked --no-default-features --all-targets
+cargo test --locked --no-default-features --all-targets
+cargo test --locked --no-default-features --doc
 ```
 
 CI also checks tracked filenames for ASCII-only names, audits dependencies

@@ -2,7 +2,8 @@
 //!
 //! Provides lightweight checks to verify:
 //!
-//! * Whether the user has stored OAuth credentials or a hardware-bound grant.
+//! * Whether the user has stored OAuth credentials or a hardware-bound grant,
+//!   with the default `authentication` feature.
 //! * Whether the Launchpad REST API is reachable and returning valid responses.
 //!
 //! These checks are intentionally separate from the other domain modules so
@@ -17,17 +18,17 @@
 //! #[tokio::main]
 //! async fn main() {
 //!     let server = status::check_server().await;
-//!     let auth = status::check_auth().await;
 //!     println!("Server reachable: {}", server.reachable);
-//!     println!("Logged in: {}", auth.logged_in);
 //! }
 //! ```
 
 use serde::Deserialize;
 
+#[cfg(feature = "authentication")]
 use crate::auth;
 use crate::client::LaunchpadClient;
 use crate::error::LpError;
+#[cfg(feature = "authentication")]
 use crate::hardware_tokens::GrantStore;
 
 // ---------------------------------------------------------------------------
@@ -49,6 +50,8 @@ pub struct ServerStatus {
 }
 
 /// Outcome of checking the user's local authentication credentials.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 #[derive(Debug, Clone, Default)]
 pub struct AuthStatus {
     /// `true` when a credential file was found and successfully parsed.
@@ -81,11 +84,13 @@ struct ApiRoot {
     resource_type_link: Option<String>,
     /// Points to the authenticated user's person resource.
     /// Present and non-null only for authenticated requests.
+    #[cfg(feature = "authentication")]
     me_link: Option<String>,
 }
 
 /// Minimal deserialisation of a Launchpad person resource used to extract the
 /// authenticated user's Launchpad username.
+#[cfg(feature = "authentication")]
 #[derive(Debug, Deserialize)]
 struct MePerson {
     /// Launchpad username (e.g. `"someuser"`), without the leading `~`.
@@ -106,7 +111,7 @@ struct MePerson {
 /// returned [`ServerStatus`] so callers can display them without propagating
 /// errors.
 pub async fn check_server() -> ServerStatus {
-    let client = LaunchpadClient::new(None);
+    let client = LaunchpadClient::anonymous();
     match client.get::<ApiRoot>("").await {
         Ok(root) => ServerStatus {
             reachable: true,
@@ -147,10 +152,13 @@ pub async fn check_server() -> ServerStatus {
 /// * If credentials exist but the server cannot be reached (or the token has
 ///   been revoked), returns `AuthStatus { logged_in: true, username: None, .. }`
 ///   to indicate that local credentials are present but unverified.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn check_auth() -> AuthStatus {
     check_auth_with(&GrantStore::from_env(), auth::load_credentials, None).await
 }
 
+#[cfg(feature = "authentication")]
 async fn check_auth_with(
     store: &GrantStore,
     load_classic: impl FnOnce() -> crate::error::Result<auth::Credentials>,
@@ -201,6 +209,7 @@ async fn check_auth_with(
     }
 }
 
+#[cfg(feature = "authentication")]
 async fn fetch_username(client: &LaunchpadClient) -> Option<String> {
     let root = client.get::<ApiRoot>("").await.ok()?;
     // `me_link` is "https://api.launchpad.net/devel/people/+me",
@@ -213,7 +222,7 @@ async fn fetch_username(client: &LaunchpadClient) -> Option<String> {
     person.name.map(|n| format!("~{n}"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "authentication"))]
 mod tests {
     use super::*;
     use crate::hardware_tokens::{

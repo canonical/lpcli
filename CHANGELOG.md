@@ -12,10 +12,48 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
 
 ### Added
 
+- Default-on `authentication` Cargo feature, plus unconditional
+  `LaunchpadClient::anonymous()` and `Default` implementations. Building with
+  `default-features = false` (`--no-default-features`) omits the OAuth, OS
+  keyring, and USB FIDO2 hardware-token dependency stacks and gates
+  authenticated/mutation APIs out at compile time while retaining public
+  Launchpad read APIs (including public webhook reads) and an anonymous-only
+  `lpcli` CLI (`status`, `schema`, `skills`, and public read subcommands).
+  In such builds, HTTP 401 errors carry a hint explaining that the resource
+  needs an authentication-enabled build instead of suggesting `lpcli login`.
+- `--public` is accepted by `lpcli webhook list` and `lpcli webhook deliveries`.
+  Without it, both commands still authenticate as before.
+- `download::MilestoneProgress` to adapt per-chunk download callbacks for
+  `LaunchpadClient::download_to_file_with_progress` and
+  `LaunchpadClient::download_public_to_file_with_progress` into fixed
+  byte-interval progress reports, with final completion reporting via
+  `MilestoneProgress::finish`.
+- `LaunchpadClient::download_to_file_with_progress` now accepts `FnMut`
+  callbacks (backwards-compatible with `Fn`), matching
+  `download_public_to_file_with_progress`.
+
+### Fixed
+
+- Windows builds of the `lpcli` binary now reserve a 4 MiB stack via `build.rs`
+  (`/STACK:4194304` on MSVC, `-Wl,--stack,4194304` on GNU), preventing
+  `STATUS_STACK_OVERFLOW` during Clap CLI construction in Windows debug builds.
+
+## [0.6.0] - 2026-12-03
+
+### Added
+
+- `lpcli snap completed-builds` (`--limit`, default 30) and
+  `lpcli snap show --last-build` to inspect recent completed snap recipe builds,
+  plus `--project` across `snap show`, `snap builds`, `snap completed-builds`,
+  and `snap request-builds` with automatic project-scope resolution when a
+  recipe lives at `/~owner/project/+snap/name`. The library adds `SnapRef`,
+  `SnapBuild::date_built`, `SnapBuild::arch_tag`, `get_snap_completed_builds`,
+  `get_snap_completed_builds_raw`, `get_snap_completed_builds_for_url_raw`, and
+  `resolve_snap_url`.
 - `lpcli bug search --assignee USERNAME` filters by assignee. The Launchpad
-  username may be given with or without the leading `~`; the library's
-  `BugSearchParams::assignee` already supported the filter but the CLI did
-  not expose it.
+  username may be given with or without the leading `~` (or as a same-origin
+  API person URL); the library's `BugSearchParams::assignee` now validates the
+  assignee locally and maps unknown assignees to `LpError::LocalNotFound`.
 - `lpcli bug search --status` is repeatable and accepts a comma-separated
   list (trimming whitespace around commas), so one search can match several
   statuses (for example every open one). Each value is checked
@@ -35,6 +73,25 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
   `lpcli.comment_indexes` in its JSON output, giving each message's index (in
   collection order, deleted messages included) for `delete-comment` and
   `edit-comment`.
+- `LaunchpadClient::ensure_same_api_origin` is now public and also rejects
+  URLs with embedded userinfo credentials. `AuthStatus::hardware_error` (and
+  optional `lpcli.authentication.error` in `lpcli status --format json`)
+  surfaces hardware-grant load failures directly.
+
+### Changed
+
+- Updated the minimum supported Rust version (`rust-version`) from `1.97` to
+  `1.97.1`.
+- **Breaking library API changes**:
+  - `snaps::get_snap`, `get_snap_raw`, `get_snap_pending_builds`,
+    `get_snap_pending_builds_raw`, `request_snap_builds`, and
+    `request_snap_builds_raw` now accept `&SnapRef` instead of separate `owner`
+    and `name` strings so project-scoped recipes can be addressed explicitly or
+    resolved automatically.
+  - `SnapBuild` adds `date_built` and `arch_tag` fields; `BugSearchParams` adds
+    `statuses`; `AuthStatus` adds `hardware_error`.
+  - `BugTaskStatus` adds `Deferred` and `DoesNotExist` variants.
+- Removed the unused `anyhow` dependency.
 
 ### Fixed
 
@@ -49,6 +106,13 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
   resource, or when an existing API object has no such part. Genuinely
   absent objects still report `Not found: The requested resource does not
   exist on Launchpad.` No additional request is made.
+- `lpcli --fields` now traverses Launchpad collection pages that carry
+  `resource_type_link` (such as `snap completed-builds` and
+  `snap show --last-build`) instead of stripping the page to `{}`.
+- `lpcli status` and hardware-token account lookups now validate `me_link` and
+  `self_link` against the configured API origin, preserve hardware-grant load
+  errors instead of falling back to classic credentials, and redact secrets
+  from `ServerStatus::error` and `AuthStatus::hardware_error`.
 
 ## [0.5.2] - 2026-11-25
 
@@ -398,7 +462,9 @@ The JSON output contract is documented in
 
 First tagged release.
 
-[Unreleased]: https://github.com/canonical/lpcli/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/canonical/lpcli/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/canonical/lpcli/compare/v0.5.2...v0.6.0
+[0.5.2]: https://github.com/canonical/lpcli/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/canonical/lpcli/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/canonical/lpcli/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/canonical/lpcli/compare/v0.3.2...v0.4.0

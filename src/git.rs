@@ -978,7 +978,7 @@ diff --git a/lib/model.py b/lib/model.py
             .create_async()
             .await;
 
-        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.url());
         let repos = list_git_repositories(&client, "launchpad")
             .await
             .expect("listing repositories for a target should succeed");
@@ -1027,7 +1027,7 @@ diff --git a/lib/model.py b/lib/model.py
             .create_async()
             .await;
 
-        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.url());
         let repos = list_person_git_repositories(&client, "desktop-snappers")
             .await
             .expect("listing repositories owned by a person should succeed");
@@ -1042,7 +1042,7 @@ diff --git a/lib/model.py b/lib/model.py
 
     #[tokio::test]
     async fn list_repositories_reject_empty_targets() {
-        let client = LaunchpadClient::new(None);
+        let client = LaunchpadClient::anonymous();
         for bad in ["", "   ", "/", "//"] {
             assert!(
                 list_git_repositories(&client, bad).await.is_err(),
@@ -1060,7 +1060,7 @@ diff --git a/lib/model.py b/lib/model.py
     #[tokio::test]
     async fn get_default_git_repository_queries_project_and_source_package_targets() {
         let mut server = mockito::Server::new_async().await;
-        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.url());
 
         let project_body = serde_json::json!({
             "name": "launchpad",
@@ -1134,7 +1134,7 @@ diff --git a/lib/model.py b/lib/model.py
     #[tokio::test]
     async fn get_default_git_repository_null_response_returns_local_not_found() {
         let mut server = mockito::Server::new_async().await;
-        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.url());
 
         let proj_mock = server
             .mock("GET", "/+git")
@@ -1201,7 +1201,7 @@ diff --git a/lib/model.py b/lib/model.py
     #[tokio::test]
     async fn get_default_git_repository_maps_launchpad_400_target_errors() {
         let mut server = mockito::Server::new_async().await;
-        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.url());
 
         let distro_mock = server
             .mock("GET", "/+git")
@@ -1337,7 +1337,7 @@ diff --git a/lib/model.py b/lib/model.py
             .expect(0)
             .create_async()
             .await;
-        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.url());
 
         for bad in [
             "",

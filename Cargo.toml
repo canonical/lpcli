@@ -1,13 +1,13 @@
 [package]
 name = "lpcli"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2024"
 description = "A command-line client for Launchpad.net"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/canonical/lpcli"
 keywords = ["launchpad", "ubuntu", "cli", "packaging"]
 categories = ["command-line-utilities"]
-rust-version = "1.97"
+rust-version = "1.97.1"
 
 [[bin]]
 name = "lpcli"
@@ -17,12 +17,42 @@ path = "src/bin/lpcli.rs"
 name = "lpcli"
 path = "src/lib.rs"
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = ["authentication"]
+authentication = [
+    "dep:aes",
+    "dep:apple-native-keyring-store",
+    "dep:base64",
+    "dep:cbc",
+    "dep:ciborium",
+    "dep:dbus-secret-service-keyring-store",
+    "dep:hex",
+    "dep:hkdf",
+    "dep:hmac",
+    "dep:keyring-core",
+    "dep:mime_guess",
+    "dep:nix",
+    "dep:p256",
+    "dep:rand",
+    "dep:rpassword",
+    "dep:sha2",
+    "dep:windows-native-keyring-store",
+    "dep:zeroize",
+    "reqwest/cookies",
+    "reqwest/form",
+    "reqwest/multipart",
+]
+
 [dependencies]
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 
 # HTTP client
-reqwest = { version = "0.13", features = ["json", "cookies", "form", "stream", "multipart"] }
+reqwest = { version = "0.13", features = ["json", "stream"] }
 
 # Async stream utilities
 futures-util = "0.3"
@@ -35,28 +65,28 @@ serde_json = "1"
 thiserror = "2"
 
 # OAuth nonce generation
-rand = "0.10"
-hex = "0.4"
+rand = { version = "0.10", optional = true }
+hex = { version = "0.4", optional = true }
 
 # OS keyring (Secret Service / Keychain / Credential Manager)
-keyring-core = "1"
+keyring-core = { version = "1", optional = true }
 
 # Hardware-bound API tokens: WebAuthn base64url encoding, CTAP2 CBOR messages,
 # and the CTAP2 PIN/UV auth protocols (ECDH P-256, AES-256-CBC, HMAC/HKDF-SHA-256).
-base64 = "0.23"
-ciborium = "0.2"
+base64 = { version = "0.23", optional = true }
+ciborium = { version = "0.2", optional = true }
 # p256 0.14 (elliptic-curve 0.14) is required for crypto-bigint >= 0.7.6,
 # which fixes RUSTSEC-2026-0387.  Only ECDH is needed, so ECDSA/PEM are off.
-p256 = { version = "0.14", default-features = false, features = ["ecdh"] }
-aes = "0.9"
-cbc = "0.2"
-hmac = "0.13"
-hkdf = "0.13"
-sha2 = "0.11"
-zeroize = "1"
+p256 = { version = "0.14", default-features = false, features = ["ecdh"], optional = true }
+aes = { version = "0.9", optional = true }
+cbc = { version = "0.2", optional = true }
+hmac = { version = "0.13", optional = true }
+hkdf = { version = "0.13", optional = true }
+sha2 = { version = "0.11", optional = true }
+zeroize = { version = "1", optional = true }
 
 # No-echo terminal prompts for security-key PINs and grant secrets
-rpassword = "7"
+rpassword = { version = "7", optional = true }
 
 # CLI argument parsing
 clap = { version = "4", features = ["derive"] }
@@ -78,7 +108,7 @@ httpdate = "1"
 ubuntu-info-rust = "0.3"
 
 # MIME type detection for file uploads
-mime_guess = "2"
+mime_guess = { version = "2", optional = true }
 
 # Pretty terminal output
 # Explicit ANSI styles for the output layer (already used by clap)
@@ -91,17 +121,17 @@ unit-prefix = "0.5.2"
 # D-Bus Secret Service backend.  This deliberately avoids the zbus-based
 # backend, whose zbus 5 dependency pulls in the unmaintained `zvariant`,
 # `zbus_names`, and `zvariant_derive` crates (RUSTSEC-2026-0370/0371/0372).
-dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust", "vendored"] }
-# Non-blocking hidraw access for USB FIDO2 security keys
+dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust", "vendored"], optional = true }
+# Non-blocking hidraw access for USB FIDO2 security keys and terminal sizing
 libc = "0.2"
 # Safe getpwuid_r wrapper for environment-independent cache coordination paths
-nix = { version = "0.32", default-features = false, features = ["user"] }
+nix = { version = "0.32", default-features = false, features = ["user"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-apple-native-keyring-store = { version = "1", features = ["keychain"] }
+apple-native-keyring-store = { version = "1", features = ["keychain"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-native-keyring-store = "1"
+windows-native-keyring-store = { version = "1", optional = true }
 
 [dev-dependencies]
 # Deterministic timer tests without real retry delays
@@ -119,3 +149,18 @@ shlex = "2.0.1"
 # Snapshot tests for the output modes (snapshots live next to their tests)
 insta = { version = "1.49.0", features = ["json", "redactions"] }
 
+[[test]]
+name = "bug_description"
+required-features = ["authentication"]
+
+[[test]]
+name = "bug_tags"
+required-features = ["authentication"]
+
+[[test]]
+name = "created_location_flows"
+required-features = ["authentication"]
+
+[[test]]
+name = "raw_mutation_domains"
+required-features = ["authentication"]

@@ -139,6 +139,7 @@ pub(crate) fn archive_label(reference: &str) -> Option<String> {
 }
 
 /// Add archive context to an HTTP 401/403 error from a queue mutation.
+#[cfg(feature = "authentication")]
 pub(crate) fn queue_mutation_permission_error(
     err: lpcli::error::LpError,
     action: &str,
@@ -210,6 +211,8 @@ pub(crate) async fn handle_queue(
     policy: ReadAuthPolicy,
     cache_timeout: std::time::Duration,
 ) -> lpcli::error::Result<()> {
+    #[cfg(not(feature = "authentication"))]
+    let _ = quiet;
     let client = read_client(policy, cache_timeout)?;
     match cmd {
         QueueCommand::Search {
@@ -276,6 +279,7 @@ pub(crate) async fn handle_queue(
             )
             .await
         }
+        #[cfg(feature = "authentication")]
         QueueCommand::Accept {
             name,
             version,
@@ -294,6 +298,7 @@ pub(crate) async fn handle_queue(
             .await?;
             print_queue_mutation(output, quiet, &client, &accepted).await
         }
+        #[cfg(feature = "authentication")]
         QueueCommand::Reject {
             name,
             version,
@@ -902,6 +907,7 @@ pub(crate) async fn handle_queue_download<O: QueueOutput + ?Sized>(
 // ---------------------------------------------------------------------------
 
 /// A queue decision.
+#[cfg(feature = "authentication")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QueueAction {
     Accept,
@@ -909,6 +915,7 @@ pub(crate) enum QueueAction {
 }
 
 /// A completed accept or reject, before the upload is read back.
+#[cfg(feature = "authentication")]
 #[derive(Debug, Clone)]
 pub(crate) struct QueueMutation {
     pub(crate) action: QueueAction,
@@ -920,6 +927,7 @@ pub(crate) struct QueueMutation {
 }
 
 /// Find exactly one upload for `arch` and apply `action` to it.
+#[cfg(feature = "authentication")]
 #[allow(clippy::too_many_arguments)]
 async fn apply_queue_action(
     action: QueueAction,
@@ -993,6 +1001,7 @@ async fn apply_queue_action(
     })
 }
 
+#[cfg(feature = "authentication")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_queue_accept(
     client: &LaunchpadClient,
@@ -1019,6 +1028,7 @@ pub(crate) async fn handle_queue_accept(
     .await
 }
 
+#[cfg(feature = "authentication")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_queue_reject(
     client: &LaunchpadClient,
@@ -1050,6 +1060,7 @@ pub(crate) async fn handle_queue_reject(
 ///
 /// `acceptFromQueue` and `rejectFromQueue` return no entry. A failed read
 /// is [`lpcli::error::LpError::Partial`], because the change was applied.
+#[cfg(feature = "authentication")]
 pub(crate) async fn refresh_queue_upload(
     client: &LaunchpadClient,
     mutation: &QueueMutation,
@@ -1064,6 +1075,7 @@ pub(crate) async fn refresh_queue_upload(
 }
 
 /// The accept/reject report; its JSON is the refreshed Launchpad entry.
+#[cfg(feature = "authentication")]
 pub(crate) fn queue_mutation_report(
     mutation: &QueueMutation,
     entry: &Raw<queue::PackageUpload>,
@@ -1105,6 +1117,7 @@ pub(crate) fn queue_mutation_report(
 
 /// The text an accept or reject writes to stdout: the report in the selected
 /// mode, or with `--quiet` only the refreshed entry's `self_link`.
+#[cfg(feature = "authentication")]
 pub(crate) fn render_queue_mutation(
     output: &Output,
     quiet: bool,
@@ -1132,6 +1145,7 @@ pub(crate) fn render_queue_mutation(
 
 /// Read the changed upload back and print it, or only its `self_link` with
 /// `--quiet`.
+#[cfg(feature = "authentication")]
 pub(crate) async fn print_queue_mutation(
     output: &Output,
     quiet: bool,

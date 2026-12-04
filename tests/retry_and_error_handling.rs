@@ -11,6 +11,7 @@
 //! * 401 / 403 / 404 / 400 returned immediately, never retried
 //! * 200 with JSON body never triggers a retry
 
+#[cfg(feature = "authentication")]
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
@@ -34,7 +35,7 @@ async fn rate_limit_no_retry_returns_rate_limit_error() {
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::anonymous().with_base_url(server.url());
     let err = client
         .get::<serde_json::Value>("/bugs/1")
         .await
@@ -61,7 +62,7 @@ async fn rate_limit_retried_exhausted() {
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None)
+    let client = LaunchpadClient::anonymous()
         .with_base_url(server.url())
         .with_max_retries(2)
         .with_retry_delay_ms(1); // keep the test fast
@@ -93,7 +94,7 @@ async fn rate_limit_retry_after_header_is_captured() {
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None)
+    let client = LaunchpadClient::anonymous()
         .with_base_url(server.url())
         .with_max_retries(1)
         .with_retry_delay_ms(1);
@@ -119,19 +120,63 @@ async fn rate_limit_retry_after_header_is_captured() {
 // Issue #56: Retry-After dates and consistent metadata across response handlers
 // ---------------------------------------------------------------------------
 
+const RETRY_AFTER_CASES: &[(&str, &str)] = &[
+    ("GET", "/get-json"),
+    ("GET", "/pub/changelog"),
+    ("GET", "/pub/file.tar.gz"),
+    #[cfg(feature = "authentication")]
+    ("POST", "/json"),
+    #[cfg(feature = "authentication")]
+    ("POST", "/empty"),
+    #[cfg(feature = "authentication")]
+    ("POST", "/location"),
+];
+
 // Each branch reaches a different response handler through a public method.
-async fn retry_after_request(client: &LaunchpadClient, path: &str) -> lpcli::error::Result<()> {
-    let params = HashMap::new();
+async fn retry_after_request(
+    client: &LaunchpadClient,
+    base_url: &str,
+    path: &str,
+) -> lpcli::error::Result<()> {
     match path {
-        "/json" => client
-            .post::<serde_json::Value>(path, &params)
+        "/get-json" => client.get::<serde_json::Value>(path).await.map(|_| ()),
+        "/pub/changelog" => client
+            .get_public_text_url(&format!("{base_url}{path}"))
             .await
             .map(|_| ()),
-        "/empty" => client.post_ok(path, &params).await,
-        "/location" => client
-            .post_created_location(path, &params)
-            .await
-            .map(|_| ()),
+        "/pub/file.tar.gz" => {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let dest = dir.path().join("file.tar.gz");
+            client
+                .download_public_to_file_with_progress(
+                    &format!("{base_url}{path}"),
+                    &dest,
+                    |_, _| {},
+                )
+                .await
+                .map(|_| ())
+        }
+        #[cfg(feature = "authentication")]
+        "/json" => {
+            let params: HashMap<&str, &str> = HashMap::new();
+            client
+                .post::<serde_json::Value>(path, &params)
+                .await
+                .map(|_| ())
+        }
+        #[cfg(feature = "authentication")]
+        "/empty" => {
+            let params: HashMap<&str, &str> = HashMap::new();
+            client.post_ok(path, &params).await
+        }
+        #[cfg(feature = "authentication")]
+        "/location" => {
+            let params: HashMap<&str, &str> = HashMap::new();
+            client
+                .post_created_location(path, &params)
+                .await
+                .map(|_| ())
+        }
         _ => unreachable!("unknown response path"),
     }
 }
@@ -159,21 +204,24 @@ async fn retry_after_future_dates_surface_bounded_metadata_in_all_handlers() {
         date.strftime("%A, %d-%b-%y %H:%M:%S GMT").to_string(),
         date.strftime("%a %b %e %H:%M:%S %Y").to_string(),
     ];
-    let client = LaunchpadClient::new(None)
-        .with_base_url(server.url())
+    let base = server.url();
+    let client = LaunchpadClient::anonymous()
+        .with_base_url(&base)
         .with_max_retries(0);
 
     for header in headers {
-        for path in ["/json", "/empty", "/location"] {
+        for &(method, path) in RETRY_AFTER_CASES {
             let mock = server
-                .mock("POST", path)
+                .mock(method, path)
                 .with_status(429)
                 .with_header("Retry-After", &header)
                 .expect(1)
                 .create_async()
                 .await;
             let before = SystemTime::now();
-            let err = retry_after_request(&client, path).await.expect_err("429");
+            let err = retry_after_request(&client, &base, path)
+                .await
+                .expect_err("429");
             let after = SystemTime::now();
             let seconds = rate_limit_seconds(err).expect("future date must supply metadata");
             let lower = ceil_seconds(target.duration_since(after).unwrap_or_default());
@@ -191,8 +239,9 @@ async fn retry_after_future_dates_surface_bounded_metadata_in_all_handlers() {
 #[tokio::test]
 async fn retry_after_invalid_missing_integer_and_expired_metadata_in_all_handlers() {
     let mut server = Server::new_async().await;
-    let client = LaunchpadClient::new(None)
-        .with_base_url(server.url())
+    let base = server.url();
+    let client = LaunchpadClient::anonymous()
+        .with_base_url(&base)
         .with_max_retries(0);
     let expired = httpdate::fmt_http_date(SystemTime::UNIX_EPOCH);
     let cases = [
@@ -212,13 +261,15 @@ async fn retry_after_invalid_missing_integer_and_expired_metadata_in_all_handler
     ];
 
     for (header, expected) in cases {
-        for path in ["/json", "/empty", "/location"] {
-            let mut builder = server.mock("POST", path).with_status(429).expect(1);
+        for &(method, path) in RETRY_AFTER_CASES {
+            let mut builder = server.mock(method, path).with_status(429).expect(1);
             if let Some(header) = header {
                 builder = builder.with_header("Retry-After", header);
             }
             let mock = builder.create_async().await;
-            let err = retry_after_request(&client, path).await.expect_err("429");
+            let err = retry_after_request(&client, &base, path)
+                .await
+                .expect_err("429");
             assert_eq!(rate_limit_seconds(err), expected, "{path}, {header:?}");
             mock.assert_async().await;
             mock.remove_async().await;
@@ -233,8 +284,9 @@ async fn retry_after_non_ascii_header_bytes_produce_none_metadata_in_all_handler
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let expected_requests = RETRY_AFTER_CASES.len();
     let server = tokio::spawn(async move {
-        for _ in 0..3 {
+        for _ in 0..expected_requests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 4096];
             let mut read = 0;
@@ -262,11 +314,14 @@ async fn retry_after_non_ascii_header_bytes_produce_none_metadata_in_all_handler
         }
     });
 
-    let client = LaunchpadClient::new(None)
-        .with_base_url(format!("http://{addr}"))
+    let base_url = format!("http://{addr}");
+    let client = LaunchpadClient::anonymous()
+        .with_base_url(&base_url)
         .with_max_retries(0);
-    for path in ["/json", "/empty", "/location"] {
-        let err = retry_after_request(&client, path).await.expect_err("429");
+    for &(_method, path) in RETRY_AFTER_CASES {
+        let err = retry_after_request(&client, &base_url, path)
+            .await
+            .expect_err("429");
         assert_eq!(rate_limit_seconds(err), None, "{path}");
     }
     server.await.unwrap();
@@ -275,34 +330,44 @@ async fn retry_after_non_ascii_header_bytes_produce_none_metadata_in_all_handler
 #[tokio::test]
 async fn retry_after_expired_date_retries_then_succeeds_without_fallback() {
     let mut server = Server::new_async().await;
+    let base = server.url();
     let expired = httpdate::fmt_http_date(SystemTime::UNIX_EPOCH);
-    let client = LaunchpadClient::new(None)
-        .with_base_url(server.url())
+    let client = LaunchpadClient::anonymous()
+        .with_base_url(&base)
         .with_max_retries(1)
         .with_retry_delay_ms(60_000);
 
-    for path in ["/json", "/empty", "/location"] {
+    for &(method, path) in RETRY_AFTER_CASES {
         let limited = server
-            .mock("POST", path)
+            .mock(method, path)
             .with_status(429)
             .with_header("Retry-After", &expired)
             .expect(1)
             .create_async()
             .await;
+        let status = if method == "GET" { 200 } else { 201 };
+        let body = match path {
+            "/get-json" | "/json" => "{}",
+            "/pub/changelog" | "/pub/file.tar.gz" => "ok",
+            _ => "",
+        };
         let success = server
-            .mock("POST", path)
-            .with_status(201)
+            .mock(method, path)
+            .with_status(status)
             .with_header("content-type", "application/json")
-            .with_header("Location", &format!("{}/created", server.url()))
-            .with_body(if path == "/json" { "{}" } else { "" })
+            .with_header("Location", &format!("{base}/created"))
+            .with_body(body)
             .expect(1)
             .create_async()
             .await;
         // A fallback would wait 60 seconds; bound failure without elapsed-time assertions.
-        tokio::time::timeout(Duration::from_secs(10), retry_after_request(&client, path))
-            .await
-            .expect("expired date must bypass the fallback delay")
-            .expect("retry must reach the successful response");
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            retry_after_request(&client, &base, path),
+        )
+        .await
+        .expect("expired date must bypass the fallback delay")
+        .expect("retry must reach the successful response");
         limited.assert_async().await;
         success.assert_async().await;
     }
@@ -311,22 +376,23 @@ async fn retry_after_expired_date_retries_then_succeeds_without_fallback() {
 #[tokio::test]
 async fn retry_after_expired_date_exhausts_exact_retry_count_in_all_handlers() {
     let mut server = Server::new_async().await;
+    let base = server.url();
     let expired = httpdate::fmt_http_date(SystemTime::UNIX_EPOCH);
 
     for max_retries in [0, 2] {
-        let client = LaunchpadClient::new(None)
-            .with_base_url(server.url())
+        let client = LaunchpadClient::anonymous()
+            .with_base_url(&base)
             .with_max_retries(max_retries)
             .with_retry_delay_ms(1);
-        for path in ["/json", "/empty", "/location"] {
+        for &(method, path) in RETRY_AFTER_CASES {
             let mock = server
-                .mock("POST", path)
+                .mock(method, path)
                 .with_status(429)
                 .with_header("Retry-After", &expired)
                 .expect(1 + max_retries as usize)
                 .create_async()
                 .await;
-            let err = retry_after_request(&client, path)
+            let err = retry_after_request(&client, &base, path)
                 .await
                 .expect_err("exhausted 429s");
             assert_eq!(rate_limit_seconds(err), Some(0), "{path}, {max_retries}");
@@ -354,7 +420,7 @@ async fn server_error_5xx_is_retried_and_returns_api_error() {
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None)
+    let client = LaunchpadClient::anonymous()
         .with_base_url(server.url())
         .with_max_retries(2)
         .with_retry_delay_ms(1);
@@ -386,7 +452,7 @@ async fn server_error_503_is_retried() {
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None)
+    let client = LaunchpadClient::anonymous()
         .with_base_url(server.url())
         .with_max_retries(1)
         .with_retry_delay_ms(1);
@@ -422,7 +488,7 @@ async fn unauthorized_401_is_not_retried() {
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None)
+    let client = LaunchpadClient::anonymous()
         .with_base_url(server.url())
         .with_max_retries(3)
         .with_retry_delay_ms(1);
@@ -453,7 +519,7 @@ async fn forbidden_403_is_not_retried() {
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None)
+    let client = LaunchpadClient::anonymous()
         .with_base_url(server.url())
         .with_max_retries(3)
         .with_retry_delay_ms(1);
@@ -483,7 +549,7 @@ async fn not_found_404_is_not_retried() {
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None)
+    let client = LaunchpadClient::anonymous()
         .with_base_url(server.url())
         .with_max_retries(3)
         .with_retry_delay_ms(1);
@@ -506,40 +572,67 @@ async fn not_found_404_is_not_retried() {
 async fn bad_request_400_is_not_retried() {
     let mut server = Server::new_async().await;
 
-    let mock = server
-        .mock("POST", "/bugs")
+    let get_mock = server
+        .mock("GET", "/bugs")
         .with_status(400)
-        .with_body("missing required field 'title'")
+        .with_body("invalid query parameter")
         .expect(1)
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None)
+    let client = LaunchpadClient::anonymous()
         .with_base_url(server.url())
         .with_max_retries(3)
         .with_retry_delay_ms(1);
 
-    let params = HashMap::from([
-        ("ws.op", "createBug"),
-        ("target", "https://api.launchpad.net/devel/launchpad"),
-    ]);
-    let err = client
-        .post::<serde_json::Value>("/bugs", &params)
+    let get_err = client
+        .get::<serde_json::Value>("/bugs")
         .await
         .expect_err("400 must be an error");
-
-    match err {
+    match get_err {
         LpError::Api {
             status,
             ref message,
         } => {
             assert_eq!(status, 400);
-            assert!(message.contains("field") || message.contains("400") || !message.is_empty());
+            assert!(message.contains("query") || message.contains("400") || !message.is_empty());
         }
         other => panic!("expected Api(400), got: {other}"),
     }
+    get_mock.assert_async().await;
 
-    mock.assert_async().await;
+    #[cfg(feature = "authentication")]
+    {
+        let post_mock = server
+            .mock("POST", "/bugs")
+            .with_status(400)
+            .with_body("missing required field 'title'")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let params = HashMap::from([
+            ("ws.op", "createBug"),
+            ("target", "https://api.launchpad.net/devel/launchpad"),
+        ]);
+        let post_err = client
+            .post::<serde_json::Value>("/bugs", &params)
+            .await
+            .expect_err("400 must be an error");
+        match post_err {
+            LpError::Api {
+                status,
+                ref message,
+            } => {
+                assert_eq!(status, 400);
+                assert!(
+                    message.contains("field") || message.contains("400") || !message.is_empty()
+                );
+            }
+            other => panic!("expected Api(400), got: {other}"),
+        }
+        post_mock.assert_async().await;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -574,7 +667,7 @@ async fn success_200_is_not_retried() {
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None)
+    let client = LaunchpadClient::anonymous()
         .with_base_url(server.url())
         .with_max_retries(3)
         .with_retry_delay_ms(1);
@@ -592,6 +685,7 @@ async fn success_200_is_not_retried() {
 
 /// A POST that returns 422 Unprocessable Entity is not retried and surfaces as
 /// `LpError::Api`.
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn post_non_retryable_422_returns_api_error() {
     let mut server = Server::new_async().await;
@@ -604,7 +698,7 @@ async fn post_non_retryable_422_returns_api_error() {
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None)
+    let client = LaunchpadClient::anonymous()
         .with_base_url(server.url())
         .with_max_retries(2)
         .with_retry_delay_ms(1);
@@ -625,6 +719,7 @@ async fn post_non_retryable_422_returns_api_error() {
 
 /// A POST that returns 500 is retried and eventually surfaces as
 /// `LpError::Api { status: 500 }`.
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn post_5xx_is_retried() {
     let mut server = Server::new_async().await;
@@ -637,7 +732,7 @@ async fn post_5xx_is_retried() {
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None)
+    let client = LaunchpadClient::anonymous()
         .with_base_url(server.url())
         .with_max_retries(1)
         .with_retry_delay_ms(1);
@@ -663,19 +758,15 @@ async fn post_5xx_is_retried() {
 #[tokio::test]
 async fn retry_after_exceeding_max_fails_fast_without_retrying_in_all_handlers() {
     let mut server = Server::new_async().await;
-    let default_client = LaunchpadClient::new(None)
-        .with_base_url(server.url())
+    let base = server.url();
+    let default_client = LaunchpadClient::anonymous()
+        .with_base_url(&base)
         .with_max_retries(2)
         .with_retry_delay_ms(1);
 
     let future_header = httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(3600));
     for header in ["3600", future_header.as_str()] {
-        for path in ["/json", "/empty", "/location", "/pub/changelog"] {
-            let method = if path == "/pub/changelog" {
-                "GET"
-            } else {
-                "POST"
-            };
+        for &(method, path) in RETRY_AFTER_CASES {
             let mock = server
                 .mock(method, path)
                 .with_status(429)
@@ -683,16 +774,10 @@ async fn retry_after_exceeding_max_fails_fast_without_retrying_in_all_handlers()
                 .expect(1)
                 .create_async()
                 .await;
-            let err = tokio::time::timeout(Duration::from_secs(5), async {
-                if path == "/pub/changelog" {
-                    default_client
-                        .get_public_text_url(&format!("{}{path}", server.url()))
-                        .await
-                        .map(|_| ())
-                } else {
-                    retry_after_request(&default_client, path).await
-                }
-            })
+            let err = tokio::time::timeout(
+                Duration::from_secs(5),
+                retry_after_request(&default_client, &base, path),
+            )
             .await
             .expect("excessive Retry-After must fail fast without sleeping")
             .expect_err("429 must be returned as an error");
@@ -709,19 +794,19 @@ async fn retry_after_exceeding_max_fails_fast_without_retrying_in_all_handlers()
     }
 
     // Explicit lower limit also fails fast and preserves true retry_after_secs.
-    let short_cap_client = LaunchpadClient::new(None)
-        .with_base_url(server.url())
+    let short_cap_client = LaunchpadClient::anonymous()
+        .with_base_url(&base)
         .with_max_retries(2)
         .with_retry_delay_ms(1)
         .with_max_retry_after(Some(Duration::from_secs(1)));
     let mock = server
-        .mock("POST", "/json")
+        .mock("GET", "/get-json")
         .with_status(429)
         .with_header("Retry-After", "2")
         .expect(1)
         .create_async()
         .await;
-    let err = retry_after_request(&short_cap_client, "/json")
+    let err = retry_after_request(&short_cap_client, &base, "/get-json")
         .await
         .expect_err("2s > 1s cap must fail fast");
     assert_eq!(rate_limit_seconds(err), Some(2));
@@ -733,7 +818,7 @@ async fn retry_after_within_max_retries_and_none_disables_cap() {
     let mut server = Server::new_async().await;
 
     // A zero-second cap still allows zero-delay retries, while failing fast on 1s.
-    let zero_cap_client = LaunchpadClient::new(None)
+    let zero_cap_client = LaunchpadClient::anonymous()
         .with_base_url(server.url())
         .with_max_retries(1)
         .with_retry_delay_ms(1)

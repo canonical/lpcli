@@ -13,7 +13,12 @@ fn main() {
     let argument = match env::var("CARGO_CFG_TARGET_ENV").as_deref() {
         Ok("msvc") => format!("/STACK:{STACK_RESERVE}"),
         Ok("gnu") => format!("-Wl,--stack,{STACK_RESERVE}"),
-        _ => return,
+        other => {
+            println!(
+                "cargo::warning=not setting Windows stack reserve for unrecognized CARGO_CFG_TARGET_ENV={other:?}"
+            );
+            return;
+        }
     };
     println!("cargo::rustc-link-arg-bin=lpcli={argument}");
 }

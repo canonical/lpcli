@@ -28,9 +28,10 @@ Use this skill whenever the user asks about **Launchpad** data, including:
 |-------------|---------------|
 | Count/list bugs for a **source package** | `lpcli bug search --target ubuntu --package curl` (use the package name) |
 | Count/list bugs for a **project** | `lpcli bug search --target launchpad` (use the project name) |
-| Filter bugs by status | Add `--status "New"` (or Confirmed, Triaged, In Progress, Fix Committed, Fix Released, etc.) |
+| Filter bugs by status | Add `--status "New"` (repeatable or comma-separated; e.g. Confirmed, Triaged, In Progress, Fix Committed, Fix Released) |
 | Filter bugs by importance | Add `--importance "Critical"` (or High, Medium, Low, Wishlist, Undecided) |
 | Filter bugs by tag | Add `--tag <tag>` |
+| Filter bugs by assignee | Add `--assignee <username>` (with or without leading `~`) |
 | Search bugs by keyword | Add `--keyword "<text>"` |
 | Limit results | Add `--limit <n>` |
 
@@ -55,6 +56,11 @@ lpcli --format json --fields title bug search --target ubuntu --package rustc-1.
   code 2) when stdin is not a terminal. Many commands, including common reads
   such as `bug show` and `bug search`, require authentication — do not assume
   any command works anonymously. Exit code 3 means the user is not logged in.
+- If `lpcli login` is an unrecognized subcommand, the binary was built
+  without the `authentication` feature: every request is anonymous, only
+  public reads are available, `--public` changes nothing, and
+  `lpcli --format json status` reports `"credentials": "none"`. Exit code 3
+  then means the data is private, not that the user should log in.
 - If the user logged in with a **hardware-bound token** (through the
   `hardware-token issue` command or `lpcli login --hardware-token`), each
   `lpcli` invocation needs a touch of their USB security key (and possibly its
@@ -485,11 +491,12 @@ lpcli --format json --fields source_package_version,arch_tag,buildstate,datebuil
 or Pending), `Build State`, `Binaries`, `Finished`, `Duration`, and `Log`. Rich
 output puts the long log URLs in a separate "Build logs" table; `plain`, `tsv`,
 and `json` include the full URL. Use `--series` for the primary archive (or as
-a PPA filter), `--arch` to select one architecture, and `--state` with
-`failed`, `success`, `building`, `needs-build`, or `dependency-wait`.
-`--state` takes one state; `failed` means `Failed to build`, so name
-`failed-to-upload` or `chroot-problem` explicitly when needed. Sources with no
-builds yet show `No builds yet`.
+a PPA filter), `--arch` (repeatable) to select architectures, `--state`
+(repeatable) with `failed`, `success`, `building`, `needs-build`, or
+`dependency-wait`, and `--exclude-state` (repeatable) to hide states.
+`failed` means `Failed to build`, so name `failed-to-upload` or
+`chroot-problem` explicitly when needed. Sources with no builds yet show
+`No builds yet`.
 
 In JSON, `builds.entries[]` holds Launchpad's build entries with `arch_tag`,
 `buildstate`, `datebuilt`, `duration`, and `build_log_url`;
@@ -512,14 +519,14 @@ exits 4. Canonical build states are `Needs building`, `Successfully built`,
 `Gathering build output`. `--fields` selects Launchpad attributes in
 `builds.entries` and `source_publications`; the build version is
 `source_package_version`, the series is `distro_series_link`, and the `lpcli`
-member is unchanged. The primary-archive listing includes all pockets; there
-is no `--pocket` filter.
-PPA builds take `--owner OWNER --ppa NAME` (no leading `~`), not
-`--ppa OWNER/NAME` or `--archive`.
+member is unchanged. Use `--pocket` to filter by pocket (for example `Release`,
+`Updates`, `Security`, `Proposed`, or `Backports`).
+PPA builds take either `--owner OWNER --ppa NAME` or `--ppa OWNER/NAME` (no
+leading `~`), not `--archive`.
 `--public` reads a public PPA anonymously; your own or a private PPA needs
-authentication. `--name`, `--version`, and `--series` filter server-side
-before `--limit`; `--arch` and `--state` filter the fetched builds locally
-(raise `--limit` if `lpcli.complete` is false). `Binaries` in table rows is
+authentication. `--name`, `--version`, `--series`, and `--pocket` filter
+server-side before `--limit`; `--arch`, `--state`, and `--exclude-state` filter
+the fetched builds locally (raise `--limit` if `lpcli.complete` is false). `Binaries` in table rows is
 `yes` on succeeded builds whose source publication has active binaries (and `no`
 on failed/pending rows), while `lpcli.sources.<link>.binaries_published` is
 source-level. Failed builds are data, so the command exits 0; use

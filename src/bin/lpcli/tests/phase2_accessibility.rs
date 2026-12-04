@@ -10,7 +10,10 @@
 use super::*;
 
 use crate::output::tests::assert_plain_invariants;
-use lpcli::{download, error::ErrorKind, hardware_key};
+use lpcli::download;
+#[cfg(feature = "authentication")]
+use lpcli::{error::ErrorKind, hardware_key};
+#[cfg(feature = "authentication")]
 use mockito::Matcher;
 use serde_json::{Value, json};
 
@@ -369,6 +372,7 @@ async fn bug_subscriptions_attachments_and_watches_plain_snapshots() {
 // Plain output for every bug mutation command and partial failure warnings
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn bug_mutations_use_word_prefixes_and_pass_plain_invariants() {
     let mut server = isolated_mock_server().await;
@@ -679,6 +683,7 @@ async fn bug_mutations_use_word_prefixes_and_pass_plain_invariants() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn bug_remote_links_and_tracker_create_plain_use_word_prefixes() {
     let mut server = isolated_mock_server().await;
@@ -825,6 +830,7 @@ async fn bug_remote_links_and_tracker_create_plain_use_word_prefixes() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn partial_task_failure_warning_is_plain_in_plain_mode() {
     let mut server = isolated_mock_server().await;
@@ -1056,7 +1062,7 @@ async fn download_files_with_progress_plain_and_none_modes_download_all_files() 
         .with_body("Missing")
         .create_async()
         .await;
-    let client = LaunchpadClient::new(None).with_base_url(&base);
+    let client = LaunchpadClient::anonymous().with_base_url(&base);
     let urls = vec![format!("{base}/files/a.txt"), format!("{base}/files/b.txt")];
 
     for mode in [download::ProgressMode::Plain, download::ProgressMode::None] {
@@ -1105,6 +1111,7 @@ fn clean_plain_neutralizes_banned_symbols_controls_and_emoji() {
     assert!(warn.starts_with("Warning: "), "{warn}");
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn hardware_key_choice_prompt_is_numbered_and_plain() {
     let prompt = hardware_key::format_choice_prompt(
