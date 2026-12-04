@@ -37,7 +37,7 @@ use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use display::Display;
 use output::{
     Block, ColorChoice, Column, CommentAttachment, CommentDate, CommentEntry, Level, Noun, Output,
-    OutputMode, ProgressChoice, Records, Report, Span, TimestampPrecision,
+    OutputMode, ProgressChoice, Records, Report, Span, TimestampPrecision, format_timestamp_str,
 };
 use ubuntu_info_rust::{Architecture, Pocket, SeriesInfo};
 
@@ -653,39 +653,44 @@ enum Command {
 // Bug sub-commands
 // ---------------------------------------------------------------------------
 
-/// Bug task statuses accepted on the command line.
+/// Bug task statuses accepted when setting or adding a task on Launchpad.
 ///
 /// CLI values are kebab-case (e.g. `in-progress`, `wont-fix`); the `Display`
 /// implementation converts them to Launchpad's canonical form (e.g.
 /// `In Progress`, `Won't Fix`) for API calls and user-facing output.
-#[derive(Clone, Debug, Copy, ValueEnum)]
+///
+/// Every writable [`bugs::BugTaskStatus`] in Launchpad's `bug_task` schema is
+/// listed. Search-only `searchTasks` filters (`Incomplete (with response)` and
+/// `Incomplete (without response)`) and `Unknown` are excluded because
+/// Launchpad rejects them on `bug_task` updates. Arguments using this type set
+/// `ignore_case = true`, and multi-word variants carry Launchpad's display
+/// spelling as an alias, so `in-progress`, `In-Progress`, and `In Progress`
+/// all select the same status.
+#[derive(Clone, Debug, Copy, PartialEq, Eq, ValueEnum)]
 enum BugTaskStatus {
     New,
+    Incomplete,
     Confirmed,
     Triaged,
+    #[value(alias = "in progress")]
     InProgress,
+    Deferred,
+    #[value(alias = "fix committed")]
     FixCommitted,
+    #[value(alias = "fix released")]
     FixReleased,
     Invalid,
+    #[value(alias = "won't fix", alias = "wont fix")]
     WontFix,
     Opinion,
     Expired,
+    #[value(alias = "does not exist")]
+    DoesNotExist,
 }
 
 impl std::fmt::Display for BugTaskStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::New => write!(f, "New"),
-            Self::Confirmed => write!(f, "Confirmed"),
-            Self::Triaged => write!(f, "Triaged"),
-            Self::InProgress => write!(f, "In Progress"),
-            Self::FixCommitted => write!(f, "Fix Committed"),
-            Self::FixReleased => write!(f, "Fix Released"),
-            Self::Invalid => write!(f, "Invalid"),
-            Self::WontFix => write!(f, "Won't Fix"),
-            Self::Opinion => write!(f, "Opinion"),
-            Self::Expired => write!(f, "Expired"),
-        }
+        write!(f, "{}", bugs::BugTaskStatus::from(*self))
     }
 }
 
@@ -693,16 +698,110 @@ impl From<BugTaskStatus> for bugs::BugTaskStatus {
     fn from(status: BugTaskStatus) -> Self {
         match status {
             BugTaskStatus::New => Self::New,
+            BugTaskStatus::Incomplete => Self::Incomplete,
             BugTaskStatus::Confirmed => Self::Confirmed,
             BugTaskStatus::Triaged => Self::Triaged,
             BugTaskStatus::InProgress => Self::InProgress,
+            BugTaskStatus::Deferred => Self::Deferred,
             BugTaskStatus::FixCommitted => Self::FixCommitted,
             BugTaskStatus::FixReleased => Self::FixReleased,
             BugTaskStatus::Invalid => Self::Invalid,
             BugTaskStatus::WontFix => Self::WontFix,
             BugTaskStatus::Opinion => Self::Opinion,
             BugTaskStatus::Expired => Self::Expired,
+            BugTaskStatus::DoesNotExist => Self::DoesNotExist,
         }
+    }
+}
+
+/// Bug task status filters accepted by `lpcli bug search`.
+///
+/// Covers all 15 values accepted by Launchpad's `searchTasks` API: the 13
+/// writable [`BugTaskStatus`] states plus the two search-only filters
+/// (`incomplete-with-response` and `incomplete-without-response`).
+#[derive(Clone, Debug, Copy, PartialEq, Eq, ValueEnum)]
+enum BugSearchStatus {
+    New,
+    Incomplete,
+    Confirmed,
+    Triaged,
+    #[value(alias = "in progress")]
+    InProgress,
+    Deferred,
+    #[value(alias = "fix committed")]
+    FixCommitted,
+    #[value(alias = "fix released")]
+    FixReleased,
+    Invalid,
+    #[value(alias = "won't fix", alias = "wont fix")]
+    WontFix,
+    Opinion,
+    Expired,
+    #[value(alias = "does not exist")]
+    DoesNotExist,
+    #[value(
+        alias = "incomplete (with response)",
+        alias = "incomplete with response"
+    )]
+    IncompleteWithResponse,
+    #[value(
+        alias = "incomplete (without response)",
+        alias = "incomplete without response"
+    )]
+    IncompleteWithoutResponse,
+}
+
+impl std::fmt::Display for BugSearchStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::New => write!(f, "{}", bugs::BugTaskStatus::New),
+            Self::Incomplete => write!(f, "{}", bugs::BugTaskStatus::Incomplete),
+            Self::Confirmed => write!(f, "{}", bugs::BugTaskStatus::Confirmed),
+            Self::Triaged => write!(f, "{}", bugs::BugTaskStatus::Triaged),
+            Self::InProgress => write!(f, "{}", bugs::BugTaskStatus::InProgress),
+            Self::Deferred => write!(f, "{}", bugs::BugTaskStatus::Deferred),
+            Self::FixCommitted => write!(f, "{}", bugs::BugTaskStatus::FixCommitted),
+            Self::FixReleased => write!(f, "{}", bugs::BugTaskStatus::FixReleased),
+            Self::Invalid => write!(f, "{}", bugs::BugTaskStatus::Invalid),
+            Self::WontFix => write!(f, "{}", bugs::BugTaskStatus::WontFix),
+            Self::Opinion => write!(f, "{}", bugs::BugTaskStatus::Opinion),
+            Self::Expired => write!(f, "{}", bugs::BugTaskStatus::Expired),
+            Self::DoesNotExist => write!(f, "{}", bugs::BugTaskStatus::DoesNotExist),
+            Self::IncompleteWithResponse => write!(f, "Incomplete (with response)"),
+            Self::IncompleteWithoutResponse => write!(f, "Incomplete (without response)"),
+        }
+    }
+}
+
+/// Clap value parser for [`BugSearchStatus`] that trims whitespace around
+/// comma-separated items (e.g. `"confirmed, in-progress"`).
+#[derive(Clone, Debug, Default)]
+struct TrimmedBugSearchStatusParser;
+
+impl clap::builder::TypedValueParser for TrimmedBugSearchStatusParser {
+    type Value = BugSearchStatus;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<Self::Value, clap::Error> {
+        let inner = clap::builder::EnumValueParser::<BugSearchStatus>::new();
+        match value.to_str() {
+            Some(text) => inner.parse_ref(cmd, arg, std::ffi::OsStr::new(text.trim())),
+            None => inner.parse_ref(cmd, arg, value),
+        }
+    }
+
+    fn possible_values(
+        &self,
+    ) -> Option<Box<dyn Iterator<Item = clap::builder::PossibleValue> + '_>> {
+        clap::builder::EnumValueParser::<BugSearchStatus>::new()
+            .possible_values()
+            .map(|iter| {
+                Box::new(iter.collect::<Vec<_>>().into_iter()) as Box<dyn Iterator<Item = _>>
+            })
     }
 }
 
@@ -769,9 +868,18 @@ enum BugCommand {
         /// Project or distribution name (e.g. "ubuntu", "launchpad").
         #[arg(short, long, default_value = "ubuntu")]
         target: String,
-        /// Filter by status (e.g. "New", "Confirmed", "Fix Released").
-        #[arg(short, long)]
-        status: Option<String>,
+        /// Filter by status (e.g. "new", "confirmed", "in-progress",
+        /// "incomplete-with-response"; Launchpad's display spelling such as
+        /// "In Progress" is also accepted). Repeat the option or pass a
+        /// comma-separated list to match any of several statuses.
+        #[arg(
+            short,
+            long,
+            value_delimiter = ',',
+            ignore_case = true,
+            value_parser = TrimmedBugSearchStatusParser
+        )]
+        status: Vec<BugSearchStatus>,
         /// Filter by importance (e.g. "Critical", "High").
         #[arg(short, long)]
         importance: Option<String>,
@@ -785,18 +893,30 @@ enum BugCommand {
         /// Keyword search against bug titles and descriptions.
         #[arg(short, long)]
         keyword: Option<String>,
+        /// Filter by assignee Launchpad username (with or without the leading
+        /// "~") or API person URL.
+        #[arg(short = 'a', long)]
+        assignee: Option<String>,
         /// Maximum results to return.
         #[arg(short, long, default_value = "25")]
         limit: u32,
     },
     /// Add a comment to a bug, optionally with a file attachment.
+    #[command(
+        group(ArgGroup::new("message_source")
+            .required(true)
+            .args(["message", "message_file"])),
+    )]
     AddComment {
         /// The Launchpad bug number.
         #[arg(short, long)]
         bug_id: u64,
-        /// Comment text.
+        /// Comment text. Mutually exclusive with --message-file.
         #[arg(short, long)]
-        message: String,
+        message: Option<String>,
+        /// Path to a file containing the comment text ('-' = stdin).
+        #[arg(long, value_name = "PATH")]
+        message_file: Option<String>,
         /// Path to a local file to attach to the comment.
         #[arg(short = 'f', long)]
         attachment_file: Option<String>,
@@ -810,7 +930,37 @@ enum BugCommand {
         #[arg(short = 'a', long)]
         attachment_type: Option<String>,
     },
+    /// Edit a comment you previously added, keeping the old text as a revision.
+    ///
+    /// The comment is identified by its index number as shown in
+    /// `lpcli bug comments`; with JSON output the index is in
+    /// `lpcli.comment_indexes`. You must be the original author of the comment
+    /// (comment #0 is the bug description; use `lpcli bug set-description` to edit it).
+    #[command(
+        group(ArgGroup::new("message_source")
+            .required(true)
+            .args(["message", "message_file"])),
+    )]
+    EditComment {
+        /// The Launchpad bug number.
+        #[arg(short, long)]
+        bug_id: u64,
+        /// The comment index to edit, as shown by 'lpcli bug comments'.
+        #[arg(short, long)]
+        comment_index: u64,
+        /// New comment text. Mutually exclusive with --message-file.
+        #[arg(short, long)]
+        message: Option<String>,
+        /// Path to a file containing the new comment text ('-' = stdin).
+        #[arg(long, value_name = "PATH")]
+        message_file: Option<String>,
+    },
     /// List comments on a bug.
+    ///
+    /// JSON output includes `lpcli.comment_indexes`, one index per message in
+    /// `messages.entries` order (deleted comments included), for use with
+    /// `delete-comment` and `edit-comment`. TSV output has the same value in
+    /// its trailing `comment_index` column.
     Comments {
         /// The Launchpad bug number.
         #[arg(short, long)]
@@ -932,8 +1082,9 @@ enum BugCommand {
         /// --many-series, and --all-series.
         #[arg(long)]
         no_series: bool,
-        /// New status (e.g. "confirmed", "fix-released", "in-progress").
-        #[arg(short, long)]
+        /// New status (e.g. "confirmed", "fix-released", "in-progress";
+        /// Launchpad's display spelling such as "In Progress" is also accepted).
+        #[arg(short, long, ignore_case = true)]
         status: BugTaskStatus,
     },
     /// Change the importance of a bug task.
@@ -1089,7 +1240,7 @@ enum BugCommand {
         #[arg(long)]
         importance: Option<BugTaskImportance>,
         /// Task status (e.g. "new", "confirmed", "in-progress").
-        #[arg(long)]
+        #[arg(long, ignore_case = true)]
         status: Option<BugTaskStatus>,
         /// Launchpad username to assign (without ~).
         #[arg(long)]
@@ -2317,6 +2468,12 @@ enum SnapCommand {
         /// Snap recipe name.
         #[arg(short, long)]
         name: String,
+        /// Project the recipe belongs to (for project-scoped recipes).
+        #[arg(long)]
+        project: Option<String>,
+        /// Also report the most recent completed build (one extra request).
+        #[arg(long)]
+        last_build: bool,
     },
     /// Find snap recipes owned by a person.
     Find {
@@ -2332,6 +2489,27 @@ enum SnapCommand {
         /// Snap recipe name.
         #[arg(short, long)]
         name: String,
+        /// Project the recipe belongs to (for project-scoped recipes).
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// List recent completed builds for a snap recipe.
+    ///
+    /// Shows when the recipe last built and whether the builds succeeded, so
+    /// a recipe that no longer builds is distinguishable from a live one.
+    CompletedBuilds {
+        /// Owner Launchpad name (without ~).
+        #[arg(short, long)]
+        owner: String,
+        /// Snap recipe name.
+        #[arg(short, long)]
+        name: String,
+        /// Project the recipe belongs to (for project-scoped recipes).
+        #[arg(long)]
+        project: Option<String>,
+        /// Maximum number of recent completed builds to return (default: 30).
+        #[arg(short, long, default_value = "30", value_parser = parse_positive_u32_limit)]
+        limit: u32,
     },
     /// Request new builds for a snap recipe.
     RequestBuilds {
@@ -2341,6 +2519,9 @@ enum SnapCommand {
         /// Snap recipe name.
         #[arg(short, long)]
         name: String,
+        /// Project the recipe belongs to (for project-scoped recipes).
+        #[arg(long)]
+        project: Option<String>,
         /// Pocket (default: "Release").
         #[arg(short, long, default_value = "Release", value_parser = parse_pocket)]
         pocket: Pocket,
@@ -2862,6 +3043,10 @@ fn validate_cli(cli: &Cli) -> Result<(), clap::Error> {
             | BugCommand::UnlinkRemote { target, series, .. } => {
                 validate_series_for_target(target.as_deref().unwrap_or(""), series.as_deref())
             }
+            BugCommand::Search {
+                assignee: Some(assignee),
+                ..
+            } => validate_bug_search_assignee(assignee),
             BugCommand::Tracker {
                 command:
                     TrackerCommand::Create {
@@ -2996,10 +3181,129 @@ fn validate_cli(cli: &Cli) -> Result<(), clap::Error> {
                 validate_optional_series_for_distro(distro, series.as_deref())
             }
         },
+        Command::Snap(cmd) => validate_snap_command(cmd),
         _ => Ok(()),
     };
 
     result.map_err(|msg| clap::Error::raw(clap::error::ErrorKind::InvalidValue, msg))
+}
+
+fn validate_snap_segment(flag: &str, value: &str) -> Result<(), String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed != value
+        || matches!(value, "." | "..")
+        || value.contains(['/', '\\', '?', '#'])
+        || value.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "{flag} must be a single non-empty Launchpad path segment"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_snap_command(cmd: &SnapCommand) -> Result<(), String> {
+    let (owner, name, project) = match cmd {
+        SnapCommand::Show {
+            owner,
+            name,
+            project,
+            ..
+        }
+        | SnapCommand::Builds {
+            owner,
+            name,
+            project,
+        }
+        | SnapCommand::CompletedBuilds {
+            owner,
+            name,
+            project,
+            ..
+        }
+        | SnapCommand::RequestBuilds {
+            owner,
+            name,
+            project,
+            ..
+        } => (owner.as_str(), Some(name.as_str()), project.as_deref()),
+        SnapCommand::Find { owner } => (owner.as_str(), None, None),
+    };
+    validate_snap_segment("--owner", owner)?;
+    if let Some(name) = name {
+        validate_snap_segment("--name", name)?;
+    }
+    if let Some(project) = project {
+        validate_snap_segment("--project", project)?;
+    }
+    Ok(())
+}
+
+fn validate_bug_search_assignee(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("--assignee must not be empty".into());
+    }
+    if trimmed.contains("://") {
+        let safe = lpcli::download::redact_url_for_display(trimmed);
+        let parsed = url::Url::parse(trimmed)
+            .map_err(|e| format!("invalid --assignee URL '{safe}': {e}"))?;
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(format!(
+                "--assignee URL must not contain credentials: '{safe}'"
+            ));
+        }
+        if parsed.query().is_some() || parsed.fragment().is_some() {
+            return Err(format!(
+                "--assignee URL must not contain a query string or fragment: '{safe}'"
+            ));
+        }
+        let host = parsed.host_str().unwrap_or("");
+        let is_prod_api = parsed.scheme() == "https"
+            && host == "api.launchpad.net"
+            && parsed.port_or_known_default() == Some(443);
+        let is_loopback = matches!(parsed.scheme(), "http" | "https")
+            && matches!(host, "127.0.0.1" | "localhost" | "[::1]");
+        if !is_prod_api && !is_loopback {
+            return Err(format!(
+                "--assignee URL must target https://api.launchpad.net: '{safe}'"
+            ));
+        }
+        let segments: Vec<&str> = parsed
+            .path()
+            .trim_end_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+        let valid_person_path = match segments.as_slice() {
+            [person] | ["devel" | "1.0" | "beta", person] => {
+                person.starts_with('~') && person.len() > 1
+            }
+            _ => false,
+        };
+        if !valid_person_path {
+            return Err(format!(
+                "--assignee URL must point to a Launchpad person resource (e.g. https://api.launchpad.net/devel/~username): '{safe}'"
+            ));
+        }
+        return Ok(());
+    }
+    let username = trimmed.strip_prefix('~').unwrap_or(trimmed);
+    if username.is_empty()
+        || username.starts_with('~')
+        || matches!(username, "." | "..")
+        || username.contains(['/', '\\', '?', '#'])
+        || username
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(
+            "--assignee must be a valid Launchpad username (with or without leading '~') or API person URL"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 fn resolve_command_output(
@@ -3089,7 +3393,9 @@ async fn run_command(
             handle_hardware_token(cmd, output, quiet, no_input, cache_timeout).await?
         }
 
-        Command::Bug(cmd) => handle_bug(cmd, output, quiet, policy, cache_timeout).await?,
+        Command::Bug(cmd) => {
+            handle_bug(cmd, output, quiet, no_input, policy, cache_timeout).await?
+        }
         Command::Person(cmd) => handle_person(cmd, output, policy, cache_timeout).await?,
         Command::Package(cmd) => {
             handle_package(cmd, output, quiet, no_input, policy, cache_timeout).await?
@@ -3250,7 +3556,9 @@ impl StatusCredentials {
 fn status_report(server: &status::ServerStatus, auth: &status::AuthStatus) -> Report {
     // Launchpad names have no leading `~`; the display form adds one.
     let name = |account: &str| account.trim_start_matches('~').to_string();
-    let (credentials, account, verified) = if let Some(account) = &auth.hardware_account {
+    let (credentials, account, verified) = if auth.hardware_error.is_some() {
+        (StatusCredentials::HardwareToken, None, false)
+    } else if let Some(account) = &auth.hardware_account {
         (StatusCredentials::HardwareToken, Some(name(account)), false)
     } else if auth.logged_in {
         let account = auth.username.as_deref().map(name);
@@ -3261,43 +3569,53 @@ fn status_report(server: &status::ServerStatus, auth: &status::AuthStatus) -> Re
     };
 
     let mut blocks = vec![Block::Heading("Authentication".into())];
-    match (credentials, &account) {
-        (StatusCredentials::HardwareToken, Some(account)) => {
-            blocks.push(Block::Status(
+    if let Some(error) = &auth.hardware_error {
+        blocks.push(Block::Status(
+            Level::Error,
+            vec![Span::Text(
+                "Hardware-bound grant could not be loaded.".into(),
+            )],
+        ));
+        blocks.push(Block::Field("Reason", error.clone()));
+    } else {
+        match (credentials, &account) {
+            (StatusCredentials::HardwareToken, Some(account)) => {
+                blocks.push(Block::Status(
+                    Level::Ok,
+                    vec![
+                        Span::Text("Hardware-bound grant stored for ".into()),
+                        Span::Name(format!("~{account}")),
+                    ],
+                ));
+                blocks.push(Block::Note(vec![Span::Text(
+                    "Not verified with Launchpad, which would need a touch of your security key."
+                        .into(),
+                )]));
+            }
+            (StatusCredentials::OAuth, Some(account)) => blocks.push(Block::Status(
                 Level::Ok,
                 vec![
-                    Span::Text("Hardware-bound grant stored for ".into()),
+                    Span::Text("Logged in as ".into()),
                     Span::Name(format!("~{account}")),
                 ],
-            ));
-            blocks.push(Block::Note(vec![Span::Text(
-                "Not verified with Launchpad, which would need a touch of your security key."
-                    .into(),
-            )]));
+            )),
+            (StatusCredentials::OAuth, None) | (StatusCredentials::HardwareToken, None) => {
+                blocks.push(Block::Status(
+                    Level::Warning,
+                    vec![Span::Text(
+                        "Credentials found (could not verify with server)".into(),
+                    )],
+                ));
+            }
+            (StatusCredentials::None, _) => blocks.push(Block::Status(
+                Level::Error,
+                vec![
+                    Span::Text("Not logged in. Run ".into()),
+                    Span::Command("lpcli login".into()),
+                    Span::Text(" to authenticate.".into()),
+                ],
+            )),
         }
-        (StatusCredentials::OAuth, Some(account)) => blocks.push(Block::Status(
-            Level::Ok,
-            vec![
-                Span::Text("Logged in as ".into()),
-                Span::Name(format!("~{account}")),
-            ],
-        )),
-        (StatusCredentials::OAuth, None) | (StatusCredentials::HardwareToken, None) => {
-            blocks.push(Block::Status(
-                Level::Warning,
-                vec![Span::Text(
-                    "Credentials found (could not verify with server)".into(),
-                )],
-            ));
-        }
-        (StatusCredentials::None, _) => blocks.push(Block::Status(
-            Level::Error,
-            vec![
-                Span::Text("Not logged in. Run ".into()),
-                Span::Command("lpcli login".into()),
-                Span::Text(" to authenticate.".into()),
-            ],
-        )),
     }
 
     blocks.push(Block::Break);
@@ -3320,13 +3638,17 @@ fn status_report(server: &status::ServerStatus, auth: &status::AuthStatus) -> Re
         }
     }
 
+    let mut auth_json = serde_json::json!({
+        "credentials": credentials.key(),
+        "account": account,
+        "verified": verified,
+    });
+    if let Some(error) = &auth.hardware_error {
+        auth_json["error"] = serde_json::json!(error);
+    }
     let json = serde_json::json!({
         "lpcli": {
-            "authentication": {
-                "credentials": credentials.key(),
-                "account": account,
-                "verified": verified,
-            },
+            "authentication": auth_json,
             "server": {
                 "reachable": server.reachable,
                 "http_status": server.http_status,
@@ -3412,7 +3734,10 @@ fn supports_public_reads(command: &Command) -> bool {
             | Command::Question(_)
             | Command::Translation(_)
             | Command::Snap(
-                SnapCommand::Show { .. } | SnapCommand::Find { .. } | SnapCommand::Builds { .. }
+                SnapCommand::Show { .. }
+                    | SnapCommand::Find { .. }
+                    | SnapCommand::Builds { .. }
+                    | SnapCommand::CompletedBuilds { .. }
             )
             | Command::Queue(
                 QueueCommand::Search { .. }

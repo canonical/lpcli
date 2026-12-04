@@ -475,7 +475,9 @@ pub(crate) async fn registered_keys_raw(
 
     let root: ServiceRoot = client.get("").await?;
     let me_link = root.me_link.ok_or(LpError::NotAuthenticated)?;
+    client.ensure_same_api_origin(&me_link, "me_link")?;
     let me: Me = client.get_url(&me_link).await?;
+    client.ensure_same_api_origin(&me.self_link, "person self_link")?;
     Collection::fetch_all_raw(
         client,
         &format!("{}?ws.op=getRegisteredAuthenticators", me.self_link),
