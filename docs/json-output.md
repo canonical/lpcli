@@ -121,6 +121,14 @@ loaded, `lpcli.authentication` preserves hardware-grant precedence without
 falling back to classic credentials and includes an optional `"error"` string
 (`{"credentials": "hardware_token", "account": null, "verified": false, "error": "..."}`).
 
+`credentials` is `oauth`, `hardware_token`, or `none`. A binary built without
+the default `authentication` Cargo feature never loads credentials, so its
+`status` always reports
+`{"credentials": "none", "account": null, "verified": false}`. Such builds
+omit the `login`, `logout`, `hardware-token`, and `access-token` commands and
+all mutation subcommands; the JSON shapes of the remaining commands are
+unchanged.
+
 Commands without a corresponding Launchpad JSON resource place their data
 under `lpcli`.
 

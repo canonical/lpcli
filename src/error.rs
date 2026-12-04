@@ -220,9 +220,18 @@ impl LpError {
     /// A short recovery hint, when one applies.
     pub fn hint(&self) -> Option<&'static str> {
         match self.kind() {
+            #[cfg(feature = "authentication")]
             ErrorKind::NotAuthenticated => {
                 Some("Run `lpcli login`, or use --public for public data.")
             }
+            // Without the `authentication` feature there is no `login` command and
+            // every request is already anonymous, so a 401 means the resource is
+            // private rather than that the user forgot to log in.
+            #[cfg(not(feature = "authentication"))]
+            ErrorKind::NotAuthenticated => Some(
+                "This resource needs authentication, which this lpcli build does not \
+                 support. Use a build with the default `authentication` feature.",
+            ),
             ErrorKind::PermissionDenied => {
                 Some("Check that the account has the required Launchpad permissions.")
             }
@@ -401,6 +410,36 @@ mod tests {
     fn not_authenticated_error_display() {
         let err = LpError::NotAuthenticated;
         assert!(err.to_string().contains("lpcli login"));
+    }
+
+    #[cfg(feature = "authentication")]
+    #[test]
+    fn not_authenticated_hint_suggests_login_when_authentication_is_built_in() {
+        let err = LpError::Api {
+            status: 401,
+            message: "Unauthorized".into(),
+        };
+        assert_eq!(
+            err.hint(),
+            Some("Run `lpcli login`, or use --public for public data.")
+        );
+    }
+
+    #[cfg(not(feature = "authentication"))]
+    #[test]
+    fn not_authenticated_hint_never_suggests_missing_login_or_public_flag() {
+        for err in [
+            LpError::NotAuthenticated,
+            LpError::Api {
+                status: 401,
+                message: "Unauthorized".into(),
+            },
+        ] {
+            let hint = err.hint().expect("401 errors keep a recovery hint");
+            assert!(!hint.contains("lpcli login"), "{hint}");
+            assert!(!hint.contains("--public"), "{hint}");
+            assert!(hint.contains("`authentication` feature"), "{hint}");
+        }
     }
 
     #[test]

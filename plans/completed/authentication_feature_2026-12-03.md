@@ -1,7 +1,11 @@
 # Plan: Optional `authentication` Crate Feature
 
 - **Date:** 2026-12-03
-- **Status:** Implemented (2026-12-04)
+- **Status:** Complete (2026-12-04): all four phases implemented and verified in
+  both `--all-features` and `--no-default-features` configurations, including
+  review follow-ups (an `authentication`-aware 401 hint, a charset-independent
+  CI dependency guard with a positive self-check, and anonymous-build guidance
+  in `SKILL.md` and `docs/json-output.md`).
 - **Issue:** [#92 — Gate auth/keyring/hardware-token dependencies behind a cargo feature for anonymous-read-only consumers](https://github.com/canonical/lpcli/issues/92)
 - **Baseline:** lpcli 0.6.0 (published)
 - **Target release:** Post-0.6.0 release (additive for default-feature users)

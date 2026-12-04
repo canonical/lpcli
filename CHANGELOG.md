@@ -19,6 +19,10 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
   authenticated/mutation APIs out at compile time while retaining public
   Launchpad read APIs (including public webhook reads) and an anonymous-only
   `lpcli` CLI (`status`, `schema`, `skills`, and public read subcommands).
+  In such builds, HTTP 401 errors carry a hint explaining that the resource
+  needs an authentication-enabled build instead of suggesting `lpcli login`.
+- `--public` is accepted by `lpcli webhook list` and `lpcli webhook deliveries`.
+  Without it, both commands still authenticate as before.
 - `download::MilestoneProgress` to adapt per-chunk download callbacks for
   `LaunchpadClient::download_to_file_with_progress` and
   `LaunchpadClient::download_public_to_file_with_progress` into fixed

@@ -829,6 +829,15 @@ fn direct_reads_use_auth_by_default_and_support_explicit_public() {
         vec!["spec", "show", "--target", "ubuntu", "--name", "test"],
         vec!["question", "show", "--question-id", "59"],
         vec!["snap", "show", "--owner", "ubuntu", "--name", "test"],
+        // Webhook reads were authenticated-only before the `authentication`
+        // feature; they must still authenticate unless --public is explicit.
+        vec!["webhook", "list", "--target", "launchpad"],
+        vec![
+            "webhook",
+            "deliveries",
+            "--webhook-url",
+            "https://api.launchpad.net/devel/launchpad/+webhook/1",
+        ],
     ] {
         let mut full = vec!["lpcli"];
         full.extend(args);
