@@ -19,6 +19,14 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
   authenticated/mutation APIs out at compile time while retaining public
   Launchpad read APIs (including public webhook reads) and an anonymous-only
   `lpcli` CLI (`status`, `schema`, `skills`, and public read subcommands).
+- `download::MilestoneProgress` to adapt per-chunk download callbacks for
+  `LaunchpadClient::download_to_file_with_progress` and
+  `LaunchpadClient::download_public_to_file_with_progress` into fixed
+  byte-interval progress reports, with final completion reporting via
+  `MilestoneProgress::finish`.
+- `LaunchpadClient::download_to_file_with_progress` now accepts `FnMut`
+  callbacks (backwards-compatible with `Fn`), matching
+  `download_public_to_file_with_progress`.
 
 ## [0.6.0] - 2026-12-03
 
