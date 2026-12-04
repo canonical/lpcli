@@ -32,6 +32,12 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
   callbacks (backwards-compatible with `Fn`), matching
   `download_public_to_file_with_progress`.
 
+### Fixed
+
+- Windows builds of the `lpcli` binary now reserve a 4 MiB stack via `build.rs`
+  (`/STACK:4194304` on MSVC, `-Wl,--stack,4194304` on GNU), preventing
+  `STATUS_STACK_OVERFLOW` during Clap CLI construction in Windows debug builds.
+
 ## [0.6.0] - 2026-12-03
 
 ### Added
