@@ -1,13 +1,13 @@
 [package]
 name = "lpcli"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2024"
 description = "A command-line client for Launchpad.net"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/canonical/lpcli"
 keywords = ["launchpad", "ubuntu", "cli", "packaging"]
 categories = ["command-line-utilities"]
-rust-version = "1.97"
+rust-version = "1.97.1"
 
 [[bin]]
 name = "lpcli"
@@ -33,7 +33,6 @@ serde_json = "1"
 
 # Error handling
 thiserror = "2"
-anyhow = "1"
 
 # OAuth nonce generation
 rand = "0.10"
@@ -109,10 +108,13 @@ windows-native-keyring-store = "1"
 tokio = { version = "1", features = ["test-util"] }
 tokio-test = "0.4"
 mockito = "1"
+# HTTP mock server for tests that replay recorded Launchpad responses from
+# tests/fixtures/.  Its `record` feature is left off: it pulls in serde_yaml
+# and the unmaintained unsafe-libyaml (RUSTSEC-2024-0449).
+httpmock = { version = "0.9.0", default-features = false }
 dirs = "7"
 tempfile = "3"
 # Parse documented shell examples without executing them
 shlex = "2.0.1"
 # Snapshot tests for the output modes (snapshots live next to their tests)
 insta = { version = "1.49.0", features = ["json", "redactions"] }
-

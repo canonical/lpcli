@@ -30,7 +30,7 @@ applications can build on the same type-safe API wrappers.
 ## Requirements
 
 - Ubuntu Linux (other Linux distributions may also work).
-- For source builds: Rust 1.97 or newer and native build tools, including a C
+- For source builds: Rust 1.97.1 or newer and native build tools, including a C
   compiler, Make, CMake, and pkg-config. The provided development container uses
   Ubuntu 26.04 and Rust 1.97.
 - HTTPS access to Launchpad; the HTTP client uses Rustls and system certificate
@@ -514,11 +514,30 @@ lpcli bug search --target ubuntu --tag "regression-update" --limit 10
 # Search bugs by importance
 lpcli bug search --target ubuntu --importance "Critical" --limit 10
 
+# Search bugs assigned to a person (with or without the leading "~")
+lpcli bug search --target ubuntu --package systemd --assignee enr0n --limit 20
+
+# Search across several statuses: repeat --status, or pass a comma-separated list
+lpcli bug search --target ubuntu --package input-remapper \
+    --status confirmed --status in-progress --limit 20
+
 # Add a comment to a bug
 lpcli bug add-comment --bug-id 123456 --message "Reproduced on noble."
 
+# Add a comment from a file, avoiding shell quoting ('-' reads standard input)
+lpcli bug add-comment --bug-id 123456 --message-file ./reply.txt
+cat reply.txt | lpcli bug add-comment --bug-id 123456 --message-file -
+
 # List all comments on a bug
 lpcli bug comments --bug-id 123456
+
+# Get comment indices for scripts: one index per entry, in collection order
+# (the JSON's lpcli.comment_indexes member carries the indices)
+lpcli --format json bug comments --bug-id 123456
+
+# Edit one of your own comments in place; the old text is kept as a revision
+lpcli bug edit-comment --bug-id 123456 --comment-index 3 \
+    --message-file ./reply.txt
 
 # File a new bug
 lpcli bug create --target ubuntu --package curl --title "curl crashes on redirect" \
@@ -541,8 +560,9 @@ lpcli bug mark-duplicate --bug-id 123456 --duplicate-of 654321
 lpcli bug unmark-duplicate --bug-id 123456
 
 # Change the status of a bug task (--target is the name shown by 'lpcli bug tasks';
-# status values are kebab-case: new, confirmed, triaged, in-progress,
-# fix-committed, fix-released, invalid, wont-fix, opinion, expired)
+# status values are case-insensitive and accept kebab-case or Launchpad display
+# spellings: new, incomplete, confirmed, triaged, in-progress, deferred,
+# fix-committed, fix-released, invalid, wont-fix, opinion, expired, does-not-exist)
 lpcli bug set-status --bug-id 123456 --target curl \
     --series noble --status in-progress
 
@@ -890,6 +910,16 @@ lpcli snap find --owner my-username
 # List pending builds for a snap recipe
 lpcli snap builds --owner my-username --name my-snap
 
+# Show when a recipe last built and whether it succeeded (most recent first)
+lpcli snap completed-builds --owner my-username --name my-snap --limit 5
+
+# Show a recipe together with its last completed build
+lpcli snap show --owner my-username --name my-snap --last-build
+
+# Address a recipe that belongs to a project (~owner/project/+snap/name).
+# Only needed to disambiguate: otherwise the project is resolved automatically.
+lpcli snap completed-builds --owner my-team --name my-snap --project my-project
+
 # Request new builds for a snap recipe
 lpcli snap request-builds --owner my-username --name my-snap
 ```
@@ -1165,6 +1195,7 @@ src/
   download.rs       — File download utilities
   access_tokens.rs  — Personal access tokens
   status.rs         — Server status and connectivity checks
+  time.rs           — RFC 3339 timestamp helpers
   error.rs          — LpError type
 
   bin/
@@ -1189,15 +1220,17 @@ tests/              — Mocked HTTP integration tests
 
 Contributors must have signed the
 [Canonical Contributor License Agreement (CLA)](https://canonical.com/legal/contributors)
-before their pull requests can be accepted. Pull requests are checked
-automatically in CI.
+before their pull requests can be accepted.
 
 1. Fork the repository and create your branch from `main`.
 2. Write idiomatic Rust following [the project rules](AGENTS.md) and
    [Rust conventions](rust-instructions.md).
 3. Add or update inline library tests, CLI tests in `src/bin/lpcli/tests.rs`, or
    integration tests in `tests/` for changed behaviour. Use mocked HTTP responses
-   and isolated filesystem/subprocess fixtures for routine validation.
+   and isolated filesystem/subprocess fixtures for routine validation. Some
+   integration tests replay real Launchpad responses recorded under
+   `tests/fixtures/`; refresh them with
+   `LPCLI_RECORD_FIXTURES=1 cargo test --test <name>` (see `tests/support/mod.rs`).
 4. Run the CI-equivalent checks below and the documentation tests.
 5. Open a pull request against `main`.
 
@@ -1210,10 +1243,9 @@ cargo test --locked --all-targets --all-features
 cargo test --locked --doc
 ```
 
-CI also checks tracked filenames for ASCII-only names, audits dependencies
-against the RustSec advisory database, and verifies that pull request authors
-have signed the Canonical CLA. CLI tests parse the `lpcli` examples in this
-README, `AGENTS.md`, and `SKILL.md`, including argument validation, without
+CI also checks tracked filenames for ASCII-only names and audits dependencies
+against the RustSec advisory database. CLI tests parse the `lpcli` examples in
+this README, `AGENTS.md`, and `SKILL.md`, including argument validation, without
 executing commands or making Launchpad requests.
 
 ---

@@ -28,9 +28,10 @@ Use this skill whenever the user asks about **Launchpad** data, including:
 |-------------|---------------|
 | Count/list bugs for a **source package** | `lpcli bug search --target ubuntu --package curl` (use the package name) |
 | Count/list bugs for a **project** | `lpcli bug search --target launchpad` (use the project name) |
-| Filter bugs by status | Add `--status "New"` (or Confirmed, Triaged, In Progress, Fix Committed, Fix Released, etc.) |
+| Filter bugs by status | Add `--status "New"` (repeatable or comma-separated; e.g. Confirmed, Triaged, In Progress, Fix Committed, Fix Released) |
 | Filter bugs by importance | Add `--importance "Critical"` (or High, Medium, Low, Wishlist, Undecided) |
 | Filter bugs by tag | Add `--tag <tag>` |
+| Filter bugs by assignee | Add `--assignee <username>` (with or without leading `~`) |
 | Search bugs by keyword | Add `--keyword "<text>"` |
 | Limit results | Add `--limit <n>` |
 
@@ -139,13 +140,18 @@ retry only the parts that failed.
 | Search bugs by keyword | `lpcli bug search --target ubuntu --keyword "kernel panic" --limit 20` |
 | Search bugs by tag | `lpcli bug search --target ubuntu --tag "regression-update" --limit 10` |
 | Search bugs by importance | `lpcli bug search --target ubuntu --importance "Critical" --limit 10` |
-| Add a comment | `lpcli bug add-comment --bug-id 123456 --message "Reproduced on noble."` |
+| Search bugs assigned to a person | `lpcli bug search --target ubuntu --package systemd --assignee enr0n` |
+| Search bugs in several statuses | `lpcli bug search --target ubuntu --package input-remapper --status confirmed --status in-progress` (or `--status "confirmed,in-progress"`) |
+| Add a comment | `lpcli bug add-comment --bug-id 123456 --message "Reproduced on noble."` or `--message-file ./reply.txt` (`-` reads stdin) |
 | List comments | `lpcli bug comments --bug-id 123456` |
+| Find a comment index | `lpcli --format json bug comments --bug-id 123456`; the JSON's `lpcli.comment_indexes` array lists them |
+| Edit a comment in place | `lpcli bug edit-comment --bug-id 123456 --comment-index 3 --message-file ./reply.txt` (`-` reads stdin); the author-only edit keeps the old text as a revision |
 | File a new bug | `lpcli bug create --target ubuntu --package curl --title "title" --description "desc"` |
 | Edit a bug description | `lpcli bug set-description --bug-id 123456 --description "new text"` or `--description-file ./desc.txt` (`-` reads stdin) |
 | Mark a bug as a duplicate | `lpcli bug mark-duplicate --bug-id 123456 --duplicate-of 654321` |
 | Remove a duplicate marker | `lpcli bug unmark-duplicate --bug-id 123456` |
 | Set bug task status | `lpcli bug set-status --bug-id 123456 --target curl --series noble --status in-progress` |
+| Set status using Launchpad's spelling | `lpcli bug set-status --bug-id 123456 --target curl --series noble --status "In Progress"` |
 | Set status on multiple series | `lpcli bug set-status --bug-id 123456 --target curl --many-series "noble, jammy" --status fix-released` |
 | Set status on all series | `lpcli bug set-status --bug-id 123456 --target curl --all-series --status fix-released` |
 | Set status on multiple targets | `lpcli bug set-status --bug-id 123456 --many-targets "rust-alacritty, rust-eza" --all-series --status fix-released` |
@@ -175,6 +181,18 @@ retry only the parts that failed.
 | Remove all tags | `lpcli bug tag --bug-id 123456 --remove-all-tags` |
 | Replace all tags | `lpcli bug tag --bug-id 123456 --remove-all-tags --add-many-tags "new-tag-1, new-tag-2"` |
 
+For `bug set-status`, `bug add-task`, and `bug search`, `--status` is
+case-insensitive and accepts both kebab-case and Launchpad's display spelling
+(so `in-progress`, `In-Progress`, and `In Progress` all select the same status;
+likewise `won't fix` and `wont-fix`). `bug set-status` and `bug add-task` accept
+all 13 writable bug-task statuses (`new`, `incomplete`, `confirmed`, `triaged`,
+`in-progress`, `deferred`, `fix-committed`, `fix-released`, `invalid`,
+`wont-fix`, `opinion`, `expired`, `does-not-exist`); `bug search --status`
+(repeatable or comma-separated) additionally accepts Launchpad's two
+search-only filters `incomplete-with-response` (`Incomplete (with response)`)
+and `incomplete-without-response` (`Incomplete (without response)`). Invalid or
+unwritable values are rejected locally as usage errors (exit code 2).
+
 ### People & Teams
 
 | Action | Command |
@@ -182,7 +200,7 @@ retry only the parts that failed.
 | Show a person or team | `lpcli person show --name my-username` |
 | Search people | `lpcli person search --query "John Doe"` |
 | List team members | `lpcli person members --team ubuntu-security` |
-| List bugs for a person | `lpcli person bugs --name my-username` |
+| List bugs for a person | `lpcli person bugs --name my-username`; to narrow to a target, package or status, use `lpcli bug search --assignee my-username` |
 | List PPAs | `lpcli person ppas --name my-username` |
 | List owned teams | `lpcli person owned-teams --name my-username` |
 
@@ -282,9 +300,37 @@ retry only the parts that failed.
 | Action | Command |
 |--------|---------|
 | Show a snap recipe | `lpcli snap show --owner my-username --name my-snap` |
+| Show a recipe with its last completed build | `lpcli snap show --owner my-username --name my-snap --last-build` |
 | Find snap recipes | `lpcli snap find --owner my-username` |
-| List builds | `lpcli snap builds --owner my-username --name my-snap` |
+| List pending builds | `lpcli snap builds --owner my-username --name my-snap` |
+| When did a recipe last build, and did it succeed? | `lpcli snap completed-builds --owner my-username --name my-snap` |
+| Check whether a recipe is still building (recent history) | `lpcli snap completed-builds --owner my-username --name my-snap --limit 5` |
+| Read a project-scoped recipe | `lpcli snap show --owner my-team --name my-snap --project my-project` |
 | Request builds | `lpcli snap request-builds --owner my-username --name my-snap` |
+
+A recipe that belongs to a project lives at `~owner/project/+snap/name`; every
+snap command above accepts `--project` for those. It is only needed to choose
+between projects: when the owner-level path does not exist, lpcli resolves the
+project from the owner's recipe list automatically, so plain `--owner`/`--name`
+works for a project-scoped recipe too. If two projects of one owner use the same
+recipe name, the command fails with exit code 2 and lists the candidate web
+links instead of guessing; rerun with `--project`.
+
+To learn a recipe's project name, `lpcli --format json snap find --owner my-team`
+and read the entry's `self_link` (or `web_link`): the segment between `~owner`
+and `+snap` is the project. `snap find`'s table output does not show it.
+
+`snap completed-builds` prints Launchpad's result page unchanged, newest
+`datebuilt` first, `--limit` default 30. Read `entries[].datebuilt` (an RFC 3339
+timestamp for when the build finished), `entries[].buildstate` (`Successfully
+built`, `Failed to build`, ...), `entries[].store_upload_status` (`Uploaded`,
+...), `entries[].arch_tag`. Entries are per architecture: one push produces one
+entry per target, so `entries[0]` speaks only for that arch — read a few
+(`--limit 5`) before concluding a recipe stopped building. A recipe that never
+built returns an empty `entries` list, not an error. `snap show --last-build`
+prints exactly two members: the recipe under `snap`, and a collection page with
+at most one entry under `completed_builds` (`entries` is empty when the recipe
+has never completed a build).
 
 ### Package Upload Queues
 
@@ -339,6 +385,24 @@ lpcli bug set-importance --bug-id 123456 --target curl \
     --series noble --importance high
 lpcli bug add-comment --bug-id 123456 --message "Triaged as High for Noble."
 ```
+
+### Correct a comment in place
+
+Editing needs the comment's index and the comment must be your own. Use JSON
+output to get the index rather than counting comments by hand; the index stays
+stable when other comments are deleted. Keep multi-line text in a file so shell
+quoting cannot lose characters.
+
+```bash
+# Per-entry indices, in the same order as messages.entries
+lpcli --format json bug comments --bug-id 123456
+
+# Replace comment text in place; the previous text remains in its revisions
+lpcli bug edit-comment --bug-id 123456 --comment-index 3 --message-file ./reply.txt
+```
+
+The JSON command's `lpcli.comment_indexes` member is the index array; pass the
+wanted entry to `--comment-index`.
 
 ### Mark a bug as a duplicate
 
@@ -422,11 +486,12 @@ lpcli --format json --fields source_package_version,arch_tag,buildstate,datebuil
 or Pending), `Build State`, `Binaries`, `Finished`, `Duration`, and `Log`. Rich
 output puts the long log URLs in a separate "Build logs" table; `plain`, `tsv`,
 and `json` include the full URL. Use `--series` for the primary archive (or as
-a PPA filter), `--arch` to select one architecture, and `--state` with
-`failed`, `success`, `building`, `needs-build`, or `dependency-wait`.
-`--state` takes one state; `failed` means `Failed to build`, so name
-`failed-to-upload` or `chroot-problem` explicitly when needed. Sources with no
-builds yet show `No builds yet`.
+a PPA filter), `--arch` (repeatable) to select architectures, `--state`
+(repeatable) with `failed`, `success`, `building`, `needs-build`, or
+`dependency-wait`, and `--exclude-state` (repeatable) to hide states.
+`failed` means `Failed to build`, so name `failed-to-upload` or
+`chroot-problem` explicitly when needed. Sources with no builds yet show
+`No builds yet`.
 
 In JSON, `builds.entries[]` holds Launchpad's build entries with `arch_tag`,
 `buildstate`, `datebuilt`, `duration`, and `build_log_url`;
@@ -449,14 +514,14 @@ exits 4. Canonical build states are `Needs building`, `Successfully built`,
 `Gathering build output`. `--fields` selects Launchpad attributes in
 `builds.entries` and `source_publications`; the build version is
 `source_package_version`, the series is `distro_series_link`, and the `lpcli`
-member is unchanged. The primary-archive listing includes all pockets; there
-is no `--pocket` filter.
-PPA builds take `--owner OWNER --ppa NAME` (no leading `~`), not
-`--ppa OWNER/NAME` or `--archive`.
+member is unchanged. Use `--pocket` to filter by pocket (for example `Release`,
+`Updates`, `Security`, `Proposed`, or `Backports`).
+PPA builds take either `--owner OWNER --ppa NAME` or `--ppa OWNER/NAME` (no
+leading `~`), not `--archive`.
 `--public` reads a public PPA anonymously; your own or a private PPA needs
-authentication. `--name`, `--version`, and `--series` filter server-side
-before `--limit`; `--arch` and `--state` filter the fetched builds locally
-(raise `--limit` if `lpcli.complete` is false). `Binaries` in table rows is
+authentication. `--name`, `--version`, `--series`, and `--pocket` filter
+server-side before `--limit`; `--arch`, `--state`, and `--exclude-state` filter
+the fetched builds locally (raise `--limit` if `lpcli.complete` is false). `Binaries` in table rows is
 `yes` on succeeded builds whose source publication has active binaries (and `no`
 on failed/pending rows), while `lpcli.sources.<link>.binaries_published` is
 source-level. Failed builds are data, so the command exits 0; use

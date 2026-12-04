@@ -1,0 +1,7 @@
+---
+source: src/bin/lpcli/tests/phase1_webhook_snap_token.rs
+expression: "redact_text(&rendered, base)"
+---
+datebuilt	arch_tag	buildstate	store_upload_status	title
+2024-05-10 10:26	amd64	Successfully built	Uploaded	amd64 build of my-snap snap package in ubuntu jammy-updates
+2024-05-10 10:26	arm64	Failed to build	Unscheduled	arm64 build of my-snap snap package in ubuntu jammy-updates

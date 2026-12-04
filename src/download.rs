@@ -238,7 +238,7 @@ fn sanitize_plain_fragment(text: &str) -> String {
     out
 }
 
-fn sanitize_terminal_fragment(text: &str) -> String {
+pub(crate) fn sanitize_terminal_fragment(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
