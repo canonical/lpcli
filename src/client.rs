@@ -4,7 +4,7 @@
 //!
 //! * Attaching OAuth 1.0a `Authorization` headers to every authenticated request,
 //!   using either stored credentials or short-lived access tokens minted from a
-//!   hardware-bound grant (see [`crate::hardware_tokens`]).
+//!   hardware-bound grant, with the default `authentication` feature.
 //! * Sending GET and POST requests to the Launchpad REST API.
 //! * Deserialising JSON responses into domain types.
 //! * Translating HTTP errors into [`LpError`] values.
@@ -15,19 +15,21 @@
 //!
 //! ```no_run
 //! # use lpcli::client::LaunchpadClient;
-//! # use lpcli::auth;
 //! # tokio_test::block_on(async {
-//! let creds = auth::load_credentials().unwrap();
-//! let client = LaunchpadClient::new(Some(creds));
+//! let client = LaunchpadClient::anonymous();
 //! # });
 //! ```
 
+#[cfg(feature = "authentication")]
 use std::collections::HashMap;
+#[cfg(feature = "authentication")]
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+#[cfg(feature = "authentication")]
 use crate::auth::{self, Credentials};
 use crate::error::{LpError, Result};
+#[cfg(feature = "authentication")]
 use crate::hardware_tokens::HardwareTokenSession;
 use reqwest::{
     StatusCode,
@@ -263,9 +265,17 @@ async fn not_found_error(mut resp: reqwest::Response) -> LpError {
 
 // Private response metadata; never infer a rejected generation from the
 // session's current credentials, which may already have changed.
+#[cfg(feature = "authentication")]
 #[derive(Clone)]
 struct RejectedRequestCredentials(Credentials);
 
+// This type has no values in anonymous-only builds. Shared response handlers
+// can use the same metadata type while signing and invalidation compile out.
+#[cfg(not(feature = "authentication"))]
+#[derive(Clone)]
+enum RejectedRequestCredentials {}
+
+#[cfg(feature = "authentication")]
 #[derive(Debug, Clone)]
 enum HardwareSession {
     Real(Arc<HardwareTokenSession>),
@@ -273,6 +283,7 @@ enum HardwareSession {
     Test(Arc<tests::TestHardwareSession>),
 }
 
+#[cfg(feature = "authentication")]
 impl HardwareSession {
     async fn access_credentials(&self) -> Result<Credentials> {
         match self {
@@ -299,9 +310,11 @@ impl HardwareSession {
 #[derive(Debug, Clone)]
 pub struct LaunchpadClient {
     http: reqwest::Client,
+    #[cfg(feature = "authentication")]
     credentials: Option<Credentials>,
     /// A hardware-bound session; when set it signs requests instead of
     /// `credentials`.
+    #[cfg(feature = "authentication")]
     hardware: Option<HardwareSession>,
     /// Override the API base URL (useful in tests).
     base_url: String,
@@ -316,14 +329,32 @@ pub struct LaunchpadClient {
     max_retry_after: Option<Duration>,
 }
 
+impl Default for LaunchpadClient {
+    fn default() -> Self {
+        Self::anonymous()
+    }
+}
+
 impl LaunchpadClient {
     /// Create a new client.
     ///
     /// Pass `Some(creds)` for authenticated calls; `None` for anonymous access.
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub fn new(credentials: Option<Credentials>) -> Self {
         Self {
-            http: api_http_client(API_BASE),
             credentials,
+            ..Self::anonymous()
+        }
+    }
+
+    /// Create a client for anonymous access, available with any feature configuration.
+    pub fn anonymous() -> Self {
+        Self {
+            http: api_http_client(API_BASE),
+            #[cfg(feature = "authentication")]
+            credentials: None,
+            #[cfg(feature = "authentication")]
             hardware: None,
             base_url: API_BASE.to_string(),
             max_retries: 0,
@@ -341,17 +372,25 @@ impl LaunchpadClient {
     /// an `Authorization` header. A redirect that leaves the signing origin
     /// and later returns to it is not followed: its request would no longer
     /// carry the original authorization, so a 401 could not identify the token.
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub fn with_hardware_token(session: Arc<HardwareTokenSession>) -> Self {
         Self {
-            http: api_http_client(API_BASE),
             hardware: Some(HardwareSession::Real(session)),
-            ..Self::new(None)
+            ..Self::anonymous()
         }
     }
 
     /// Whether this client signs requests with a hardware-bound session.
     pub fn is_hardware_bound(&self) -> bool {
-        self.hardware.is_some()
+        #[cfg(feature = "authentication")]
+        {
+            self.hardware.is_some()
+        }
+        #[cfg(not(feature = "authentication"))]
+        {
+            false
+        }
     }
 
     /// Override the base URL (used in integration tests with a mock server).
@@ -471,6 +510,8 @@ impl LaunchpadClient {
     ///
     /// A failed read-back becomes [`LpError::Partial`], so callers can tell
     /// users that Launchpad may already contain the change.
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn get_created_raw<T: DeserializeOwned>(
         &self,
         location: &str,
@@ -553,6 +594,8 @@ impl LaunchpadClient {
     }
 
     /// Perform an authenticated POST request with a JSON body.
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn post<T: DeserializeOwned>(
         &self,
         path: &str,
@@ -563,6 +606,8 @@ impl LaunchpadClient {
     }
 
     /// Perform an authenticated POST request against an absolute URL.
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn post_url<T: DeserializeOwned>(
         &self,
         url: &str,
@@ -588,6 +633,8 @@ impl LaunchpadClient {
     /// when the header is absent.  Sending `If-Match: *` would cause Launchpad to
     /// respond with 412 because it treats the literal string `"*"` as an ETag
     /// value that never matches, rather than honouring the RFC wildcard semantics.
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn patch_url<T: DeserializeOwned>(
         &self,
         url: &str,
@@ -613,6 +660,8 @@ impl LaunchpadClient {
     /// requires `{"tags": ["tag1", "tag2"]}` rather than a flat string map).
     ///
     /// The same `If-Match` caveat as [`Self::patch_url()`] applies.
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn patch_url_with_value<T: DeserializeOwned>(
         &self,
         url: &str,
@@ -637,6 +686,8 @@ impl LaunchpadClient {
     /// Use this for operations whose success response carries no JSON body
     /// (e.g. Launchpad `newMessage`, which returns `201 Created` with a
     /// `Location` header but an empty body).
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn post_ok(&self, path: &str, params: &HashMap<&str, &str>) -> Result<()> {
         let url = self.url(path);
         let req = self
@@ -654,6 +705,8 @@ impl LaunchpadClient {
 
     /// Perform an authenticated POST request against an absolute URL and return
     /// `Ok(())` on success, discarding the response body.
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn post_url_ok(&self, url: &str, params: &HashMap<&str, &str>) -> Result<()> {
         let req = self
             .http
@@ -683,6 +736,8 @@ impl LaunchpadClient {
     /// successful response has no valid `Location` header or reports a
     /// location outside the configured API origin. The request may already
     /// have succeeded in either case.
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn post_created_location(
         &self,
         path: &str,
@@ -694,6 +749,8 @@ impl LaunchpadClient {
 
     /// Perform an authenticated POST request against an absolute URL and
     /// return the `Location` header from a successful response.
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn post_url_created_location(
         &self,
         url: &str,
@@ -713,6 +770,8 @@ impl LaunchpadClient {
     }
 
     /// Perform an authenticated DELETE on an absolute URL, discarding the body.
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn delete_url_ok(&self, url: &str) -> Result<()> {
         let req = self.http.delete(url).header("Accept", "application/json");
 
@@ -725,6 +784,8 @@ impl LaunchpadClient {
 
     /// POST with a slice of key-value pairs, allowing repeated keys (needed for
     /// Launchpad list parameters such as `event_types` and `scopes`).
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn post_pairs<T: DeserializeOwned>(
         &self,
         path: &str,
@@ -736,6 +797,8 @@ impl LaunchpadClient {
 
     /// POST with key-value pairs against an absolute URL, returning a
     /// deserialised JSON body.
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn post_pairs_url<T: DeserializeOwned>(
         &self,
         url: &str,
@@ -757,6 +820,8 @@ impl LaunchpadClient {
     }
 
     /// POST with key-value pairs against a relative path, discarding the body.
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn post_pairs_ok(&self, path: &str, params: &[(&str, &str)]) -> Result<()> {
         let url = self.url(path);
         self.post_pairs_url_ok(&url, params).await
@@ -764,6 +829,8 @@ impl LaunchpadClient {
 
     /// POST with key-value pairs against a relative path and return the
     /// `Location` header from a successful response.
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn post_pairs_created_location(
         &self,
         path: &str,
@@ -774,6 +841,8 @@ impl LaunchpadClient {
     }
 
     /// POST with key-value pairs against an absolute URL, discarding the body.
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn post_pairs_url_ok(&self, url: &str, params: &[(&str, &str)]) -> Result<()> {
         let body = encode_pairs(params);
         let req = self
@@ -792,6 +861,8 @@ impl LaunchpadClient {
 
     /// POST with key-value pairs against an absolute URL and return the
     /// `Location` header from a successful response.
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn post_pairs_url_created_location(
         &self,
         url: &str,
@@ -817,6 +888,7 @@ impl LaunchpadClient {
     ///
     /// Used for multi-step operations whose server-side state lives in a
     /// session cookie, such as WebAuthn registration.
+    #[cfg(feature = "authentication")]
     pub(crate) async fn post_pairs_url_raw(
         &self,
         url: &str,
@@ -842,11 +914,12 @@ impl LaunchpadClient {
     // -----------------------------------------------------------------------
 
     /// Sign the request and retain the exact hardware credentials used for it.
+    #[cfg(feature = "authentication")]
     async fn authorize_request(
         &self,
         mut req: reqwest::RequestBuilder,
         url: &str,
-    ) -> Result<(reqwest::RequestBuilder, Option<Credentials>)> {
+    ) -> Result<(reqwest::RequestBuilder, Option<RejectedRequestCredentials>)> {
         let same_api_origin = same_origin(url, &self.base_url);
         let hardware_credentials = if let Some(session) = &self.hardware {
             if same_api_origin {
@@ -867,26 +940,45 @@ impl LaunchpadClient {
         if let Some(creds) = signing_credentials {
             req = req.header("Authorization", auth::build_auth_header(creds)?);
         }
-        Ok((req, hardware_credentials))
+        Ok((req, hardware_credentials.map(RejectedRequestCredentials)))
+    }
+
+    #[cfg(not(feature = "authentication"))]
+    async fn authorize_request(
+        &self,
+        req: reqwest::RequestBuilder,
+        _url: &str,
+    ) -> Result<(reqwest::RequestBuilder, Option<RejectedRequestCredentials>)> {
+        Ok((req, None))
     }
 
     /// Keep the signing identity with the response, including raw responses
     /// passed to the crate-visible response handlers by other modules.
+    #[cfg(feature = "authentication")]
     fn attach_request_credentials(
         &self,
         mut resp: reqwest::Response,
-        credentials: Option<Credentials>,
+        credentials: Option<RejectedRequestCredentials>,
     ) -> reqwest::Response {
         if resp.status() == StatusCode::UNAUTHORIZED
             && same_origin(resp.url().as_str(), &self.base_url)
             && let Some(credentials) = credentials
         {
-            resp.extensions_mut()
-                .insert(RejectedRequestCredentials(credentials));
+            resp.extensions_mut().insert(credentials);
         }
         resp
     }
 
+    #[cfg(not(feature = "authentication"))]
+    fn attach_request_credentials(
+        &self,
+        resp: reqwest::Response,
+        _credentials: Option<RejectedRequestCredentials>,
+    ) -> reqwest::Response {
+        resp
+    }
+
+    #[cfg(feature = "authentication")]
     async fn note_unauthorized(&self, credentials: Option<RejectedRequestCredentials>, body: &str) {
         if let (Some(session), Some(credentials)) = (&self.hardware, credentials)
             && is_rejected_token_message(body)
@@ -898,6 +990,14 @@ impl LaunchpadClient {
                 .invalidate_rejected_access_token(&credentials.0)
                 .await;
         }
+    }
+
+    #[cfg(not(feature = "authentication"))]
+    async fn note_unauthorized(
+        &self,
+        _credentials: Option<RejectedRequestCredentials>,
+        _body: &str,
+    ) {
     }
 
     /// Whether `error` reports a rejected hardware-bound access token.
@@ -1041,6 +1141,7 @@ impl LaunchpadClient {
     /// Like [`handle_response`] but discards the response body on success.
     ///
     /// Used for operations that return `201 Created` with no JSON body.
+    #[cfg(feature = "authentication")]
     async fn handle_response_ok(&self, mut resp: reqwest::Response) -> Result<()> {
         let status = resp.status();
         if status == StatusCode::UNAUTHORIZED {
@@ -1112,6 +1213,7 @@ impl LaunchpadClient {
     /// successful response has no valid `Location` header, or when the
     /// location is outside the configured API origin. The mutation may
     /// already have succeeded.
+    #[cfg(feature = "authentication")]
     pub(crate) async fn handle_created_location(
         &self,
         mut resp: reqwest::Response,
@@ -1179,6 +1281,7 @@ impl LaunchpadClient {
     /// Resolve a created-resource `location` against the URL of the response
     /// that carried it, and require the result to be on the configured API
     /// origin before any caller fetches it with credentials.
+    #[cfg(feature = "authentication")]
     fn trusted_created_location(&self, response_url: &url::Url, location: &str) -> Result<String> {
         let resolved = response_url
             .join(location)
@@ -1468,6 +1571,8 @@ impl LaunchpadClient {
     ///
     /// Used for Launchpad operations that accept file uploads (e.g.
     /// `addAttachment`).
+    #[cfg(feature = "authentication")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
     pub async fn post_multipart_created_location(
         &self,
         path: &str,
@@ -1759,6 +1864,7 @@ where
 
 /// Encode a slice of key-value tuples as URL form-encoded data, allowing
 /// repeated keys (which `HashMap` cannot represent).
+#[cfg(feature = "authentication")]
 fn encode_pairs(params: &[(&str, &str)]) -> String {
     params
         .iter()
@@ -1893,10 +1999,25 @@ impl<T: DeserializeOwned + std::fmt::Debug> Collection<T> {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+pub(crate) fn test_client_with_optional_auth(
+    base_url: impl Into<String>,
+    _token: &str,
+    _secret: &str,
+) -> LaunchpadClient {
+    #[cfg(feature = "authentication")]
+    let client = LaunchpadClient::new(Some(Credentials::new("lpcli", _token, _secret)));
+    #[cfg(not(feature = "authentication"))]
+    let client = LaunchpadClient::anonymous();
+    client.with_base_url(base_url)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "authentication")]
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    #[cfg(feature = "authentication")]
     #[derive(Debug, Default)]
     struct TestSessionState {
         current: Option<Credentials>,
@@ -1904,12 +2025,14 @@ mod tests {
         rejected: Vec<Credentials>,
     }
 
+    #[cfg(feature = "authentication")]
     #[derive(Debug, Default)]
     pub(super) struct TestHardwareSession {
         state: tokio::sync::Mutex<TestSessionState>,
         fail_invalidation: AtomicBool,
     }
 
+    #[cfg(feature = "authentication")]
     impl TestHardwareSession {
         pub(super) async fn access_credentials(&self) -> Result<Credentials> {
             let mut state = self.state.lock().await;
@@ -1940,14 +2063,15 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "authentication")]
     fn test_hardware_client(base: &str) -> (LaunchpadClient, Arc<TestHardwareSession>) {
         let session = Arc::new(TestHardwareSession::default());
         let mut client = LaunchpadClient::new(None).with_base_url(base);
-        client.http = api_http_client(base);
         client.hardware = Some(HardwareSession::Test(session.clone()));
         (client, session)
     }
 
+    #[cfg(feature = "authentication")]
     fn token_header(token: &str) -> mockito::Matcher {
         mockito::Matcher::Regex(format!(r#"oauth_token="{token}""#))
     }
@@ -2054,7 +2178,7 @@ mod tests {
     #[test]
     fn default_max_retry_after_is_five_minutes_and_configurable() {
         assert_eq!(DEFAULT_MAX_RETRY_AFTER, Duration::from_secs(300));
-        let default_client = LaunchpadClient::new(None);
+        let default_client = LaunchpadClient::anonymous();
         assert_eq!(
             default_client.max_retry_after,
             Some(DEFAULT_MAX_RETRY_AFTER)
@@ -2322,36 +2446,60 @@ mod tests {
 
     #[test]
     fn url_builder_no_double_slash() {
-        let client = LaunchpadClient::new(None);
+        let client = LaunchpadClient::anonymous();
         let url = client.url("/bugs/1");
         assert_eq!(url, "https://api.launchpad.net/devel/bugs/1");
     }
 
     #[test]
     fn url_builder_without_leading_slash() {
-        let client = LaunchpadClient::new(None);
+        let client = LaunchpadClient::anonymous();
         let url = client.url("bugs/1");
         assert_eq!(url, "https://api.launchpad.net/devel/bugs/1");
     }
 
     #[test]
     fn with_base_url_overrides() {
-        let client = LaunchpadClient::new(None).with_base_url("http://localhost:1234");
+        let client = LaunchpadClient::anonymous().with_base_url("http://localhost:1234");
         let url = client.url("/bugs/1");
         assert_eq!(url, "http://localhost:1234/bugs/1");
     }
 
     #[test]
     fn client_is_clone() {
-        let client = LaunchpadClient::new(None);
+        let client = LaunchpadClient::anonymous();
         let _cloned = client.clone();
     }
 
-    /// Verify that unauthenticated clients have no credentials set.
-    #[test]
-    fn anonymous_client_has_no_credentials() {
-        let client = LaunchpadClient::new(None);
-        assert!(client.credentials.is_none());
+    /// Verify that unauthenticated clients send no credentials and report not hardware-bound.
+    #[tokio::test]
+    async fn anonymous_client_sends_public_requests_without_credentials() {
+        let mut server = mockito::Server::new_async().await;
+        let clients = [
+            LaunchpadClient::anonymous(),
+            LaunchpadClient::default(),
+            #[cfg(feature = "authentication")]
+            LaunchpadClient::new(None),
+        ];
+        let public = server
+            .mock("GET", "/public")
+            .match_header("authorization", mockito::Matcher::Missing)
+            .with_status(200)
+            .with_body(r#"{"name":"ubuntu"}"#)
+            .expect(clients.len())
+            .create_async()
+            .await;
+
+        for client in clients {
+            assert!(!client.is_hardware_bound());
+            let entry: serde_json::Value = client
+                .with_base_url(server.url())
+                .get("/public")
+                .await
+                .unwrap();
+            assert_eq!(entry["name"], "ubuntu");
+        }
+        public.assert_async().await;
     }
 
     #[test]
@@ -2364,6 +2512,7 @@ mod tests {
         assert!(!same_origin("not a url", base));
     }
 
+    #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn successful_create_without_location_is_partial() {
         let mut server = mockito::Server::new_async().await;
@@ -2383,6 +2532,7 @@ mod tests {
         mock.assert_async().await;
     }
 
+    #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn successful_create_with_malformed_location_is_partial() {
         let mut server = mockito::Server::new_async().await;
@@ -2402,6 +2552,7 @@ mod tests {
         post.assert_async().await;
     }
 
+    #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn successful_create_with_foreign_location_is_partial_without_fetching_it() {
         let mut server = mockito::Server::new_async().await;
@@ -2432,6 +2583,7 @@ mod tests {
         foreign.assert_async().await;
     }
 
+    #[cfg(feature = "authentication")]
     #[test]
     fn created_locations_are_resolved_and_kept_on_the_api_origin() {
         let client = LaunchpadClient::new(None).with_base_url("https://api.launchpad.net/devel");
@@ -2482,9 +2634,9 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn foreign_created_location_is_never_signed_or_fetched() {
-        use crate::auth::Credentials;
         let mut api = mockito::Server::new_async().await;
         let mut foreign = mockito::Server::new_async().await;
         let create = api
@@ -2499,8 +2651,7 @@ mod tests {
             .expect(0)
             .create_async()
             .await;
-        let client = LaunchpadClient::new(Some(Credentials::new("lpcli", "token", "secret")))
-            .with_base_url(api.url());
+        let client = test_client_with_optional_auth(api.url(), "token", "secret");
         let params = HashMap::from([("ws.op", "addWatch")]);
         let error = client
             .post_created_location("/bugs/42", &params)
@@ -2524,6 +2675,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn signed_get_retries_once_and_invalidates_each_rejected_generation() {
         let mut server = mockito::Server::new_async().await;
@@ -2559,6 +2711,7 @@ mod tests {
         assert!(state.current.is_none());
     }
 
+    #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn get_recovers_after_persistent_invalidation_failure() {
         let mut server = mockito::Server::new_async().await;
@@ -2587,6 +2740,7 @@ mod tests {
         assert_eq!(state.current.as_ref().unwrap().access_token.token, "token2");
     }
 
+    #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn get_and_mutation_rejections_survive_invalidation_failure() {
         let mut server = mockito::Server::new_async().await;
@@ -2630,6 +2784,7 @@ mod tests {
         assert!(state.current.is_none());
     }
 
+    #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn delayed_raw_response_does_not_invalidate_renewed_credentials() {
         let mut server = mockito::Server::new_async().await;
@@ -2699,6 +2854,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn unsigned_and_unrelated_errors_do_not_invalidate_or_retry() {
         let mut api = mockito::Server::new_async().await;
@@ -2738,6 +2894,7 @@ mod tests {
         assert!(state.rejected.is_empty());
     }
 
+    #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn cross_origin_redirects_never_attribute_unsigned_rejections_to_the_token() {
         let mut api = mockito::Server::new_async().await;
@@ -2790,6 +2947,7 @@ mod tests {
         assert!(state.rejected.is_empty());
     }
 
+    #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn cleanup_failure_preserves_rejections_across_request_methods() {
         let mut server = mockito::Server::new_async().await;
@@ -2879,6 +3037,7 @@ mod tests {
     }
 
     /// Verify that an authenticated client stores its credentials.
+    #[cfg(feature = "authentication")]
     #[test]
     fn authenticated_client_stores_credentials() {
         use crate::auth::Credentials;
@@ -2924,8 +3083,6 @@ mod tests {
 
     #[tokio::test]
     async fn get_public_text_url_never_sends_credentials_and_validates_redirects() {
-        use crate::auth::Credentials;
-
         let mut server = mockito::Server::new_async().await;
         let mut untrusted = mockito::Server::new_async().await;
 
@@ -2972,8 +3129,7 @@ mod tests {
             .create_async()
             .await;
 
-        let creds = Credentials::new("lpcli", "tok", "sec");
-        let client = LaunchpadClient::new(Some(creds)).with_base_url(server.url());
+        let client = test_client_with_optional_auth(server.url(), "tok", "sec");
 
         let text = client
             .get_public_text_url(&format!("{}/pub/changelog", server.url()))
@@ -3025,6 +3181,7 @@ mod tests {
         missing_mock.assert_async().await;
     }
 
+    #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn classic_oauth_credentials_are_not_sent_to_cross_origin_urls() {
         let api = mockito::Server::new_async().await;
@@ -3077,8 +3234,7 @@ mod tests {
             .create_async()
             .await;
 
-        let client = LaunchpadClient::new(Some(Credentials::new("lpcli", "tok", "supersecret")))
-            .with_base_url(api.url());
+        let client = test_client_with_optional_auth(api.url(), "tok", "supersecret");
 
         let first_url = client.url("/items");
         let err = Collection::<serde_json::Value>::fetch_all(&client, &first_url)
@@ -3103,7 +3259,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_public_text_url_redacts_query_fragment_and_userinfo_in_error() {
-        let client = LaunchpadClient::new(None);
+        let client = LaunchpadClient::anonymous();
         let err = client
             .get_public_text_url(
                 "https://user:pwsecret@example.invalid/pub/changelog?token=toksecret#frag",
@@ -3137,7 +3293,7 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(5)).await;
         });
 
-        let client = LaunchpadClient::new(None).with_base_url(format!("http://{addr}"));
+        let client = LaunchpadClient::anonymous().with_base_url(format!("http://{addr}"));
         let err = client
             .get_public_text_url_with_options(
                 &format!("http://{addr}/pub/changelog?token=s3cr3t"),
@@ -3193,8 +3349,7 @@ mod tests {
             .create_async()
             .await;
 
-        let creds = Credentials::new("lpcli", "toksecret", "secsecret");
-        let client = LaunchpadClient::new(Some(creds)).with_base_url(server.url());
+        let client = test_client_with_optional_auth(server.url(), "toksecret", "secsecret");
 
         let ok_dest = dir.path().join("ok.txt.gz");
         let mut progress_seen = Vec::new();
@@ -3271,7 +3426,7 @@ mod tests {
             .create_async()
             .await;
 
-        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.url());
 
         // Pre-existing file is not overwritten or removed on AlreadyExists or 404.
         let existing = dir.path().join("existing.txt.gz");
@@ -3358,7 +3513,7 @@ mod tests {
         });
 
         let trunc_base = format!("http://{addr}");
-        let trunc_client = LaunchpadClient::new(None).with_base_url(trunc_base.clone());
+        let trunc_client = LaunchpadClient::anonymous().with_base_url(trunc_base.clone());
         let partial_dest = dir.path().join("truncated.txt.gz");
         let trunc_err = trunc_client
             .download_public_to_file_with_progress(
@@ -3636,7 +3791,7 @@ mod tests {
             )
             .create_async()
             .await;
-        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.url());
 
         let err = client
             .get::<serde_json::Value>("/~desktop-snappers/+git")
@@ -3663,6 +3818,7 @@ mod tests {
         missing_mock.assert_async().await;
     }
 
+    #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn all_api_response_handlers_classify_404_bodies() {
         let mut server = mockito::Server::new_async().await;
@@ -3714,7 +3870,7 @@ mod tests {
             .with_body(format!("{}{marker}", "x".repeat(NOT_FOUND_BODY_LIMIT)))
             .create_async()
             .await;
-        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.url());
 
         let err = client
             .get::<serde_json::Value>("/devel/early")
@@ -3740,7 +3896,7 @@ mod tests {
 
     #[test]
     fn ensure_same_api_origin_accepts_same_origin_and_rejects_foreign_or_credentialed() {
-        let client = LaunchpadClient::new(None).with_base_url("https://api.launchpad.net/devel");
+        let client = LaunchpadClient::anonymous().with_base_url("https://api.launchpad.net/devel");
         client
             .ensure_same_api_origin("https://api.launchpad.net/1.0/people/+me", "me_link")
             .unwrap();

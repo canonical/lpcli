@@ -23,6 +23,11 @@ pub struct AppConfig {
 }
 
 /// Authentication-related settings.
+///
+/// Kept in `AppConfig` even when built without the `authentication` feature so
+/// a shared `config.toml` containing `[authentication]` still loads cleanly
+/// under `#[serde(deny_unknown_fields)]`.
+#[cfg_attr(not(feature = "authentication"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuthenticationConfig {

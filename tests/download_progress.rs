@@ -16,7 +16,7 @@ async fn milestone_progress_works_with_the_authenticated_download_method_in_a_ta
     let dir = tempfile::tempdir().unwrap();
     let dest = dir.path().join("file");
     let url = format!("{}/file", server.url());
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::anonymous().with_base_url(server.url());
 
     let reports = tokio::spawn(async move {
         let mut reports = Vec::new();
@@ -51,7 +51,7 @@ async fn milestone_progress_reports_chunked_and_empty_public_downloads() {
         .with_body(b"")
         .create_async()
         .await;
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::anonymous().with_base_url(server.url());
     let dir = tempfile::tempdir().unwrap();
 
     for (name, expected) in [
@@ -94,7 +94,7 @@ async fn milestone_progress_emits_intermediate_milestones_and_final_remainder_du
         .with_body(b"01234567")
         .create_async()
         .await;
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::anonymous().with_base_url(server.url());
     let dir = tempfile::tempdir().unwrap();
 
     // 10 bytes with a 4-byte interval: streaming crosses at least one milestone
@@ -181,7 +181,7 @@ async fn milestone_progress_retry_after_truncated_download_resets_stale_state() 
 
     let base_url = format!("http://{addr}");
     let url = format!("{base_url}/artifact");
-    let client = LaunchpadClient::new(None).with_base_url(base_url);
+    let client = LaunchpadClient::anonymous().with_base_url(base_url);
     let dir = tempfile::tempdir().unwrap();
 
     // Attempt 1 fails mid-stream after crossing a milestone; partial file is

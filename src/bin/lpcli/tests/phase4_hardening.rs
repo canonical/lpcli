@@ -549,97 +549,100 @@ async fn queue_tsv_plain_rich_and_partial_snapshots() {
     insta::assert_snapshot!("queue_download_partial_rich", partial_rich);
 
     // 4. queue accept / reject mutations
-    let unapproved = rebase(
-        upload_json(4, "curl", "8.5.0-2ubuntu10", "source", "Unapproved"),
-        &base,
-    );
-    let accepted = rebase(
-        upload_json(4, "curl", "8.5.0-2ubuntu10", "source", "Accepted"),
-        &base,
-    );
-    let rejected = rebase(
-        upload_json(4, "curl", "8.5.0-2ubuntu10", "source", "Rejected"),
-        &base,
-    );
-    let _unapproved_lookup = mock_get(
-        &mut server,
-        "/ubuntu/noble",
-        Matcher::AllOf(vec![
-            op("getPackageUploads"),
-            Matcher::UrlEncoded("status".into(), "Unapproved".into()),
-        ]),
-        &collection(vec![unapproved]),
-    )
-    .await;
-    let _accept_post = server
-        .mock("POST", "/ubuntu/noble/+upload/4")
-        .match_body(op("acceptFromQueue"))
-        .with_status(200)
-        .with_body("null")
-        .create_async()
+    #[cfg(feature = "authentication")]
+    {
+        let unapproved = rebase(
+            upload_json(4, "curl", "8.5.0-2ubuntu10", "source", "Unapproved"),
+            &base,
+        );
+        let accepted = rebase(
+            upload_json(4, "curl", "8.5.0-2ubuntu10", "source", "Accepted"),
+            &base,
+        );
+        let rejected = rebase(
+            upload_json(4, "curl", "8.5.0-2ubuntu10", "source", "Rejected"),
+            &base,
+        );
+        let _unapproved_lookup = mock_get(
+            &mut server,
+            "/ubuntu/noble",
+            Matcher::AllOf(vec![
+                op("getPackageUploads"),
+                Matcher::UrlEncoded("status".into(), "Unapproved".into()),
+            ]),
+            &collection(vec![unapproved]),
+        )
         .await;
-    let _accept_refresh = mock_get(
-        &mut server,
-        "/ubuntu/noble/+upload/4",
-        Matcher::Missing,
-        &accepted,
-    )
-    .await;
+        let _accept_post = server
+            .mock("POST", "/ubuntu/noble/+upload/4")
+            .match_body(op("acceptFromQueue"))
+            .with_status(200)
+            .with_body("null")
+            .create_async()
+            .await;
+        let _accept_refresh = mock_get(
+            &mut server,
+            "/ubuntu/noble/+upload/4",
+            Matcher::Missing,
+            &accepted,
+        )
+        .await;
 
-    let accept_mutation = handle_queue_accept(
-        &client,
-        "curl".into(),
-        None,
-        "Unapproved".into(),
-        QueueArch::Source,
-        &archive,
-        "ubuntu".into(),
-        Some("noble".into()),
-    )
-    .await
-    .unwrap();
-    let accept_entry = refresh_queue_upload(&client, &accept_mutation)
+        let accept_mutation = handle_queue_accept(
+            &client,
+            "curl".into(),
+            None,
+            "Unapproved".into(),
+            QueueArch::Source,
+            &archive,
+            "ubuntu".into(),
+            Some("noble".into()),
+        )
         .await
         .unwrap();
-    let accept_report = queue_mutation_report(&accept_mutation, &accept_entry);
-    snap_plain("queue_accept_plain", &accept_report);
-    snap_rich("queue_accept_rich", &accept_report);
+        let accept_entry = refresh_queue_upload(&client, &accept_mutation)
+            .await
+            .unwrap();
+        let accept_report = queue_mutation_report(&accept_mutation, &accept_entry);
+        snap_plain("queue_accept_plain", &accept_report);
+        snap_rich("queue_accept_rich", &accept_report);
 
-    drop(_accept_refresh);
-    let _reject_post = server
-        .mock("POST", "/ubuntu/noble/+upload/4")
-        .match_body(op("rejectFromQueue"))
-        .with_status(200)
-        .with_body("null")
-        .create_async()
+        drop(_accept_refresh);
+        let _reject_post = server
+            .mock("POST", "/ubuntu/noble/+upload/4")
+            .match_body(op("rejectFromQueue"))
+            .with_status(200)
+            .with_body("null")
+            .create_async()
+            .await;
+        let _reject_refresh = mock_get(
+            &mut server,
+            "/ubuntu/noble/+upload/4",
+            Matcher::Missing,
+            &rejected,
+        )
         .await;
-    let _reject_refresh = mock_get(
-        &mut server,
-        "/ubuntu/noble/+upload/4",
-        Matcher::Missing,
-        &rejected,
-    )
-    .await;
 
-    let reject_mutation = handle_queue_reject(
-        &client,
-        "curl".into(),
-        None,
-        "Unapproved".into(),
-        QueueArch::Source,
-        &archive,
-        Some("Needs a bug fix.".into()),
-        "ubuntu".into(),
-        Some("noble".into()),
-    )
-    .await
-    .unwrap();
-    let reject_entry = refresh_queue_upload(&client, &reject_mutation)
+        let reject_mutation = handle_queue_reject(
+            &client,
+            "curl".into(),
+            None,
+            "Unapproved".into(),
+            QueueArch::Source,
+            &archive,
+            Some("Needs a bug fix.".into()),
+            "ubuntu".into(),
+            Some("noble".into()),
+        )
         .await
         .unwrap();
-    let reject_report = queue_mutation_report(&reject_mutation, &reject_entry);
-    snap_plain("queue_reject_plain", &reject_report);
-    snap_rich("queue_reject_rich", &reject_report);
+        let reject_entry = refresh_queue_upload(&client, &reject_mutation)
+            .await
+            .unwrap();
+        let reject_report = queue_mutation_report(&reject_mutation, &reject_entry);
+        snap_plain("queue_reject_plain", &reject_report);
+        snap_rich("queue_reject_rich", &reject_report);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1298,6 +1301,7 @@ async fn package_download_rich_and_partial_snapshots() {
 // Bug mutations and partial-failure plain/rich snapshots
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 fn bug_task_json(base: &str, series: Option<&str>, status: &str) -> Value {
     let path = match series {
         Some(s) => format!("ubuntu/{s}/+source/curl"),
@@ -1321,6 +1325,7 @@ fn bug_task_json(base: &str, series: Option<&str>, status: &str) -> Value {
     })
 }
 
+#[cfg(feature = "authentication")]
 async fn run_bug_cmd(server: &mockito::Server, argv: &[&str]) -> BugOutcome {
     let cli = Cli::try_parse_from(argv).unwrap();
     validate_cli(&cli).unwrap();
@@ -1331,6 +1336,7 @@ async fn run_bug_cmd(server: &mockito::Server, argv: &[&str]) -> BugOutcome {
     bug_outcome(&client, cmd).await.unwrap()
 }
 
+#[cfg(feature = "authentication")]
 fn snap_bug_outcome(name_prefix: &str, outcome: &BugOutcome, base: &str) {
     for (suffix, mode) in [("plain", OutputMode::Plain), ("rich", OutputMode::Rich)] {
         let out = Output::fixed(mode, false, 100);
@@ -1350,6 +1356,7 @@ fn snap_bug_outcome(name_prefix: &str, outcome: &BugOutcome, base: &str) {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn bug_mutation_and_partial_failure_snapshots() {
     // 1. add-comment

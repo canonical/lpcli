@@ -24,7 +24,9 @@ use std::io::Write as _;
 
 use crate::*;
 
-use lpcli::error::{ErrorKind, LpError};
+#[cfg(feature = "authentication")]
+use lpcli::error::ErrorKind;
+use lpcli::error::LpError;
 
 // ---------------------------------------------------------------------------
 // Command outcomes
@@ -36,6 +38,7 @@ pub(crate) enum BugBody {
     /// A report rendered by the output layer in every mode.
     Report(Report),
     /// Nothing on stdout, because nothing was changed.
+    #[cfg(feature = "authentication")]
     Empty,
 }
 
@@ -82,6 +85,7 @@ impl BugOutcome {
     }
 
     /// A mutation whose result is `json`; `--quiet` prints `links`.
+    #[cfg(feature = "authentication")]
     pub(crate) fn mutation(
         json: serde_json::Value,
         blocks: Vec<Block>,
@@ -94,6 +98,7 @@ impl BugOutcome {
     }
 
     /// A mutation whose result is one Launchpad entry.
+    #[cfg(feature = "authentication")]
     fn entry<T>(entry: &Raw<T>, blocks: Vec<Block>) -> Self {
         Self::mutation(
             entry.raw.clone(),
@@ -112,6 +117,7 @@ impl BugOutcome {
         }
         match &self.body {
             BugBody::Report(report) => output.render(report),
+            #[cfg(feature = "authentication")]
             BugBody::Empty => String::new(),
         }
     }
@@ -131,8 +137,12 @@ impl BugOutcome {
     fn emit(self, output: &Output, quiet: bool) -> lpcli::error::Result<()> {
         if quiet {
             output.write_raw(&self.render(output, true))?;
-        } else if let BugBody::Report(report) = &self.body {
-            output.print(report)?;
+        } else {
+            match &self.body {
+                BugBody::Report(report) => output.print(report)?,
+                #[cfg(feature = "authentication")]
+                BugBody::Empty => {}
+            }
         }
         let warnings = self.render_warnings(output);
         if !warnings.is_empty() {
@@ -172,6 +182,7 @@ fn raw_text(entry: &serde_json::Value, key: &str) -> Option<String> {
     }
 }
 
+#[cfg(feature = "authentication")]
 fn raw_self_link(entry: &serde_json::Value) -> Option<String> {
     entry
         .get("self_link")
@@ -203,6 +214,7 @@ pub(crate) fn comment_indexes(entries: &[serde_json::Value]) -> Vec<u64> {
 }
 
 /// A complete collection of entries lpcli assembled itself.
+#[cfg(feature = "authentication")]
 fn collection_json(entries: Vec<serde_json::Value>) -> serde_json::Value {
     serde_json::json!({
         "total_size": entries.len(),
@@ -232,6 +244,7 @@ fn raw_records(entries: &[serde_json::Value], columns: Vec<Column>) -> Records {
 
 /// The structured form of an error inside an lpcli object. Credential-like
 /// values are redacted, as in the top-level error object.
+#[cfg(feature = "authentication")]
 fn bug_error_json(error: &LpError) -> serde_json::Value {
     serde_json::json!({
         "kind": error.kind().name(),
@@ -245,6 +258,7 @@ fn bug_error_json(error: &LpError) -> serde_json::Value {
 // ---------------------------------------------------------------------------
 
 /// One failed step of an operation that changes several things.
+#[cfg(feature = "authentication")]
 #[derive(Debug)]
 pub(crate) struct BugFailure {
     /// The failed step, e.g. `set_status` or `add_task`.
@@ -258,6 +272,7 @@ pub(crate) struct BugFailure {
     pub(crate) description: String,
 }
 
+#[cfg(feature = "authentication")]
 impl BugFailure {
     pub(crate) fn new(
         operation: &'static str,
@@ -297,6 +312,7 @@ impl BugFailure {
     }
 }
 
+#[cfg(feature = "authentication")]
 fn failures_json(failures: &[BugFailure]) -> serde_json::Value {
     failures.iter().map(BugFailure::json).collect()
 }
@@ -310,6 +326,7 @@ fn failures_json(failures: &[BugFailure]) -> serde_json::Value {
 /// * When nothing was applied, the first failure is returned unchanged,
 ///   keeping its exit code. A single failure prints nothing else; several
 ///   failures are still listed in the JSON and as `rich`/`plain` warnings.
+#[cfg(feature = "authentication")]
 pub(crate) fn finish_batch(
     mut outcome: BugOutcome,
     applied: usize,
@@ -338,6 +355,7 @@ pub(crate) fn finish_batch(
     outcome
 }
 
+#[cfg(feature = "authentication")]
 fn describe_failures(failures: &[BugFailure]) -> String {
     failures
         .iter()
@@ -351,6 +369,7 @@ fn describe_failures(failures: &[BugFailure]) -> String {
 // ---------------------------------------------------------------------------
 
 /// A change to one bug task attribute.
+#[cfg(feature = "authentication")]
 pub(crate) enum TaskChange {
     Status(bugs::BugTaskStatus),
     Importance(bugs::BugImportance),
@@ -358,6 +377,7 @@ pub(crate) enum TaskChange {
     Assignee(String),
 }
 
+#[cfg(feature = "authentication")]
 impl TaskChange {
     fn operation(&self) -> &'static str {
         match self {
@@ -382,6 +402,7 @@ impl TaskChange {
     }
 }
 
+#[cfg(feature = "authentication")]
 fn task_label(task: &bugs::BugTask) -> String {
     task.bug_target_display_name
         .clone()
@@ -391,6 +412,7 @@ fn task_label(task: &bugs::BugTask) -> String {
 }
 
 /// Apply `change` to every matched task, continuing after failures.
+#[cfg(feature = "authentication")]
 async fn update_tasks(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -502,6 +524,7 @@ fn task_display_target(target_name: &str, series: Option<&str>, task: &bugs::Bug
     }
 }
 
+#[cfg(feature = "authentication")]
 fn ok_block(message: impl Into<String>) -> Block {
     Block::Status(Level::Ok, vec![Span::Text(message.into())])
 }
@@ -548,6 +571,7 @@ fn redact_bug_link_for_display(link: &str) -> String {
     crate::output::redact_secrets(without_query)
 }
 
+#[cfg(feature = "authentication")]
 fn note_block(message: impl Into<String>) -> Block {
     Block::Note(vec![Span::Text(message.into())])
 }
@@ -771,6 +795,7 @@ fn bug_watches_table_block(watches: &[bugs::BugWatch], linked: &[String], bug_id
     }
 }
 
+#[cfg(feature = "authentication")]
 fn ensure_tracker_blocks(tracker: &bugs::BugTracker, created: bool) -> Vec<Block> {
     let name = tracker.name.as_deref().unwrap_or("(unknown name)");
     let state = if created {
@@ -812,7 +837,7 @@ async fn resolve_attachment_download_url(
         .ok()
         .zip(url::Url::parse(data_link).ok())
         .is_some_and(|(base, link)| base.origin() == link.origin());
-    let anonymous = LaunchpadClient::new(None);
+    let anonymous = LaunchpadClient::anonymous();
     let resolver = if same_origin { client } else { &anonymous };
     resolver.resolve_redirect(data_link).await.ok().flatten()
 }
@@ -831,7 +856,7 @@ async fn resolve_attachment_download_urls(
 }
 
 /// Like [`resolve_attachment_download_urls`], with `—` for unresolved URLs.
-#[cfg(test)]
+#[cfg(all(test, feature = "authentication"))]
 pub(crate) async fn resolve_all_attachment_urls(
     client: &LaunchpadClient,
     attachments: &[bugs::BugAttachment],
@@ -1117,6 +1142,7 @@ impl BugWatchesRead {
 
 /// Whether a Launchpad HTTP 401 message indicates missing bug-edit permission
 /// (`launchpad.Edit`) rather than an OAuth authentication/token failure.
+#[cfg(feature = "authentication")]
 fn is_launchpad_permission_401(message: &str) -> bool {
     let trimmed = message.trim();
     if trimmed.is_empty()
@@ -1141,6 +1167,7 @@ fn is_launchpad_permission_401(message: &str) -> bool {
 /// Map Launchpad's `launchpad.Edit` 401 denial on duplicate mutations to
 /// [`LpError::Unauthorized`] (exit code 5), while keeping token/auth 401s on
 /// exit code 3.
+#[cfg(feature = "authentication")]
 fn bug_duplicate_permission_error(err: LpError, bug_id: u64, action: &str) -> LpError {
     match err {
         LpError::Api {
@@ -1161,7 +1188,10 @@ pub(crate) async fn handle_bug(
     policy: ReadAuthPolicy,
     cache_timeout: std::time::Duration,
 ) -> lpcli::error::Result<()> {
+    #[cfg(feature = "authentication")]
     let cmd = prepare_bug_command(cmd, no_input, std::io::stdin().is_terminal()).await?;
+    #[cfg(not(feature = "authentication"))]
+    let _ = no_input;
     let client = read_client(policy, cache_timeout)?;
     let client = if matches!(&cmd, BugCommand::RemoteBugTrackers { .. }) {
         client.with_max_retries(2)
@@ -1173,6 +1203,7 @@ pub(crate) async fn handle_bug(
 
 /// Resolve file/stdin text inputs before loading credentials so local I/O or
 /// empty-text validation errors surface immediately and do not block Tokio workers.
+#[cfg(feature = "authentication")]
 pub(crate) async fn prepare_bug_command(
     cmd: BugCommand,
     no_input: bool,
@@ -1258,6 +1289,7 @@ pub(crate) async fn prepare_bug_command(
     }
 }
 
+#[cfg(feature = "authentication")]
 fn attachment_params<'a>(
     comment: &'a str,
     attachment_file: Option<&'a str>,
@@ -1330,6 +1362,7 @@ pub(crate) async fn bug_outcome(
             BugOutcome::report(bug_search_report(&page))
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::AddComment {
             bug_id,
             message,
@@ -1363,6 +1396,7 @@ pub(crate) async fn bug_outcome(
             }
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::EditComment {
             bug_id,
             comment_index,
@@ -1384,6 +1418,7 @@ pub(crate) async fn bug_outcome(
             )
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::DeleteComment {
             bug_id,
             comment_index,
@@ -1401,6 +1436,7 @@ pub(crate) async fn bug_outcome(
             )
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::Create {
             target,
             package,
@@ -1466,6 +1502,7 @@ pub(crate) async fn bug_outcome(
             )
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::SetDescription {
             bug_id,
             description,
@@ -1480,6 +1517,7 @@ pub(crate) async fn bug_outcome(
             BugOutcome::entry(&updated, blocks)
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::MarkDuplicate {
             bug_id,
             duplicate_of,
@@ -1516,6 +1554,7 @@ pub(crate) async fn bug_outcome(
             BugOutcome::entry(&updated, blocks)
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::UnmarkDuplicate { bug_id } => {
             let updated = bugs::unmark_bug_as_duplicate_raw(client, bug_id)
                 .await
@@ -1526,6 +1565,7 @@ pub(crate) async fn bug_outcome(
             BugOutcome::entry(&updated, blocks)
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::SetStatus {
             bug_id,
             target,
@@ -1553,6 +1593,7 @@ pub(crate) async fn bug_outcome(
             .await
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::SetImportance {
             bug_id,
             target,
@@ -1580,6 +1621,7 @@ pub(crate) async fn bug_outcome(
             .await
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::SetAssignee {
             bug_id,
             target,
@@ -1611,6 +1653,7 @@ pub(crate) async fn bug_outcome(
             .await
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::Subscribe { bug_id, name } => {
             let person_url = client.url(&format!("/~{name}"));
             let sub = bugs::subscribe_to_bug_raw(client, bug_id, &person_url).await?;
@@ -1628,6 +1671,7 @@ pub(crate) async fn bug_outcome(
             BugOutcome::entry(&sub, blocks)
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::Unsubscribe { bug_id, name } => {
             let person_url = client.url(&format!("/~{name}"));
             bugs::unsubscribe_from_bug(client, bug_id, &person_url).await?;
@@ -1679,6 +1723,7 @@ pub(crate) async fn bug_outcome(
             )
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::AddTask {
             bug_id,
             target,
@@ -1708,6 +1753,7 @@ pub(crate) async fn bug_outcome(
             .await
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::DeleteTask {
             bug_id,
             target,
@@ -1716,6 +1762,7 @@ pub(crate) async fn bug_outcome(
             many_series,
         } => delete_tasks(client, bug_id, target, package, series, many_series).await?,
 
+        #[cfg(feature = "authentication")]
         BugCommand::Tag {
             bug_id,
             add_tag,
@@ -1748,6 +1795,7 @@ pub(crate) async fn bug_outcome(
             BugOutcome::entry(&updated, blocks)
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::LinkRemote {
             bug_id,
             github,
@@ -1849,6 +1897,7 @@ pub(crate) async fn bug_outcome(
             )
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::UnlinkRemote {
             bug_id,
             target,
@@ -1919,6 +1968,7 @@ pub(crate) async fn bug_outcome(
             BugOutcome::report(remote_bug_trackers_report(&found, search.is_some()))
         }
 
+        #[cfg(feature = "authentication")]
         BugCommand::Tracker {
             command:
                 TrackerCommand::Create {
@@ -1957,6 +2007,7 @@ pub(crate) async fn bug_outcome(
 // add-task and delete-task
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 struct AddTasks {
     bug_id: u64,
     target: String,
@@ -1973,6 +2024,7 @@ struct AddTasks {
 /// Add one task per requested series (or one for the base target), apply
 /// the requested attributes, and link the remote bug, continuing after
 /// failures.
+#[cfg(feature = "authentication")]
 async fn add_tasks(client: &LaunchpadClient, args: AddTasks) -> BugOutcome {
     let AddTasks {
         bug_id,
@@ -2168,6 +2220,7 @@ async fn add_tasks(client: &LaunchpadClient, args: AddTasks) -> BugOutcome {
     )
 }
 
+#[cfg(feature = "authentication")]
 async fn delete_tasks(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -2293,7 +2346,7 @@ async fn delete_tasks(
 /// Launchpad returned — ensureBugTracker may return an existing tracker
 /// found by base URL, silently ignoring the requested name and type — plus
 /// whether the tracker was created or reused.
-#[cfg(test)]
+#[cfg(all(test, feature = "authentication"))]
 pub(crate) fn format_ensure_tracker_result(
     tracker: &bugs::BugTracker,
     created: bool,
@@ -2320,7 +2373,7 @@ pub(crate) fn format_ensure_tracker_result(
 /// tracker, so a missing URL must stay visible rather than be silently
 /// skipped (mis-typed trackers generate junk URLs that otherwise only show
 /// up in `bug watches`).
-#[cfg(test)]
+#[cfg(all(test, feature = "authentication"))]
 pub(crate) fn watch_url_line(watch: &bugs::BugWatch) -> String {
     match watch.url.as_deref() {
         Some(url) => format!("  URL: {url}"),
@@ -2333,6 +2386,7 @@ pub(crate) fn watch_url_line(watch: &bugs::BugWatch) -> String {
 // ---------------------------------------------------------------------------
 
 /// Split a comma-separated string into a trimmed, non-empty list of strings.
+#[cfg(feature = "authentication")]
 pub(crate) fn parse_comma_separated(s: &str) -> Vec<String> {
     s.split(',')
         .map(|p| p.trim().to_string())
@@ -2341,6 +2395,7 @@ pub(crate) fn parse_comma_separated(s: &str) -> Vec<String> {
 }
 
 /// Which targets to apply a bug-task operation to.
+#[cfg(feature = "authentication")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TargetFilter {
     /// Exactly one named target.
@@ -2351,6 +2406,7 @@ pub(crate) enum TargetFilter {
     All,
 }
 
+#[cfg(feature = "authentication")]
 impl TargetFilter {
     pub(crate) fn from_args(
         target: Option<String>,
@@ -2368,6 +2424,7 @@ impl TargetFilter {
 }
 
 /// Which Ubuntu series to apply a bug-task operation to.
+#[cfg(feature = "authentication")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SeriesFilter {
     /// Exactly one named series.
@@ -2380,6 +2437,7 @@ pub(crate) enum SeriesFilter {
     NoSeries,
 }
 
+#[cfg(feature = "authentication")]
 impl SeriesFilter {
     pub(crate) fn from_args(
         series: Option<String>,
@@ -2409,6 +2467,7 @@ impl SeriesFilter {
 /// (e.g. the distribution-level `/ubuntu/+source/pkg` row or an upstream
 /// project task) are included.  `SeriesFilter::NoSeries` matches only
 /// series-less tasks.
+#[cfg(feature = "authentication")]
 pub(crate) fn collect_matching_tasks<'a>(
     tasks: &'a [bugs::BugTask],
     bug_id: u64,
@@ -2546,6 +2605,7 @@ pub(crate) fn collect_matching_tasks<'a>(
 /// Debian task over an Ubuntu release task). When `target` or `package`
 /// narrows the candidates and `series` was not specified, a single
 /// series-less task (e.g. distribution-level or upstream) is preferred.
+#[cfg(feature = "authentication")]
 pub(crate) fn find_task_to_link<'a>(
     tasks: &'a [bugs::BugTask],
     bug_id: u64,
@@ -2696,6 +2756,7 @@ pub(crate) fn find_task_to_link<'a>(
     }
 }
 
+#[cfg(feature = "authentication")]
 pub(crate) fn remote_link_failure(
     series: &str,
     tracker: &str,
@@ -2705,6 +2766,7 @@ pub(crate) fn remote_link_failure(
     format!("series '{series}', tracker '{tracker}', remote bug '{remote_bug}': {reason}")
 }
 
+#[cfg(feature = "authentication")]
 pub(crate) fn remote_link_failure_error(
     bug_id: u64,
     failures: &[String],
@@ -2730,6 +2792,7 @@ pub(crate) fn remote_link_failure_error(
 ///   → a single element containing commas that must be split.
 /// * Shell-split with trailing commas: `--add-many-tags homestar, cheat, strongbad`
 ///   → elements like `"homestar,"` that need trimming.
+#[cfg(feature = "authentication")]
 pub(crate) fn parse_tags_from_vec(args: &[String]) -> Vec<String> {
     args.iter()
         .flat_map(|s| s.split(','))
@@ -2745,8 +2808,10 @@ pub(crate) fn parse_tags_from_vec(args: &[String]) -> Vec<String> {
 /// text is rejected when it is empty or whitespace-only: Launchpad does not
 /// accept an empty bug description, and an empty pipe or file silently
 /// wiping the current description would be an easy mistake to make.
+#[cfg(feature = "authentication")]
 pub(crate) const MAX_TEXT_INPUT_BYTES: usize = 1024 * 1024;
 
+#[cfg(feature = "authentication")]
 pub(crate) fn resolve_new_description(
     description: Option<String>,
     description_file: Option<&str>,
@@ -2759,6 +2824,7 @@ pub(crate) fn resolve_new_description(
 /// As with descriptions, exactly one source is required (enforced by clap) and
 /// empty or whitespace-only text is rejected, so an empty file or pipe cannot
 /// post a blank comment.
+#[cfg(feature = "authentication")]
 pub(crate) fn resolve_new_comment(
     message: Option<String>,
     message_file: Option<&str>,
@@ -2768,6 +2834,7 @@ pub(crate) fn resolve_new_comment(
 
 /// Like [`resolve_new_comment`], but permits empty text when `has_attachment`
 /// is true so attachment-only comments remain supported.
+#[cfg(feature = "authentication")]
 pub(crate) fn resolve_new_comment_with_attachment(
     message: Option<String>,
     message_file: Option<&str>,
@@ -2778,6 +2845,7 @@ pub(crate) fn resolve_new_comment_with_attachment(
 
 /// Resolve text supplied inline or from a file, rejecting empty input unless
 /// `allow_empty` is set.
+#[cfg(feature = "authentication")]
 fn resolve_new_text(
     text: Option<String>,
     file: Option<&str>,
@@ -2798,6 +2866,7 @@ fn resolve_new_text(
 }
 
 /// Read text from a file, or from standard input when `path` is `-`.
+#[cfg(feature = "authentication")]
 pub(crate) fn read_text_file(path: &str, what: &str) -> lpcli::error::Result<String> {
     read_text_source(path, what, std::io::stdin())
 }
@@ -2807,6 +2876,7 @@ pub(crate) fn read_text_file(path: &str, what: &str) -> lpcli::error::Result<Str
 ///
 /// The reader is a parameter so the stdin branch can be unit tested with a
 /// [`std::io::Cursor`] stand-in.
+#[cfg(feature = "authentication")]
 pub(crate) fn read_text_source<R: std::io::Read>(
     path: &str,
     what: &str,
@@ -2815,6 +2885,7 @@ pub(crate) fn read_text_source<R: std::io::Read>(
     read_text_source_bounded(path, what, stdin, MAX_TEXT_INPUT_BYTES)
 }
 
+#[cfg(feature = "authentication")]
 pub(crate) fn read_text_source_bounded<R: std::io::Read>(
     path: &str,
     what: &str,
@@ -2861,11 +2932,12 @@ pub(crate) fn read_text_source_bounded<R: std::io::Read>(
 ///
 /// Separated from [`read_text_source`] so the stdin path can be unit tested
 /// with a [`std::io::Cursor`] stand-in.
-#[cfg(test)]
+#[cfg(all(test, feature = "authentication"))]
 pub(crate) fn read_text_from_reader<R: std::io::Read>(reader: R) -> std::io::Result<String> {
     read_text_from_reader_bounded(reader, MAX_TEXT_INPUT_BYTES)
 }
 
+#[cfg(feature = "authentication")]
 pub(crate) fn read_text_from_reader_bounded<R: std::io::Read>(
     reader: R,
     max_bytes: usize,
@@ -2890,6 +2962,7 @@ pub(crate) fn read_text_from_reader_bounded<R: std::io::Read>(
 /// `remove_all_tags` takes precedence: when `true`, the result is always empty.
 /// Otherwise, `remove_tag` (single) or `remove_many_tags` (multiple) specify
 /// which tags to drop (case-insensitive comparison).
+#[cfg(feature = "authentication")]
 pub(crate) fn apply_tag_removals(
     current_tags: Vec<String>,
     remove_tag: Option<String>,
@@ -2915,6 +2988,7 @@ pub(crate) fn apply_tag_removals(
 /// `add_tag` (single) or `add_many_tags` (multiple) specify which tags to add.
 /// Tags that already exist in `current_tags` (case-insensitive) are not
 /// duplicated.
+#[cfg(feature = "authentication")]
 pub(crate) fn apply_tag_additions(
     mut current_tags: Vec<String>,
     add_tag: Option<String>,
@@ -2939,9 +3013,14 @@ pub(crate) fn bug_supports_json(command: &BugCommand) -> bool {
         BugCommand::Show { .. }
         | BugCommand::Tasks { .. }
         | BugCommand::Search { .. }
-        | BugCommand::AddComment { .. }
-        | BugCommand::EditComment { .. }
         | BugCommand::Comments { .. }
+        | BugCommand::Subscriptions { .. }
+        | BugCommand::Attachments { .. }
+        | BugCommand::Watches { .. }
+        | BugCommand::RemoteBugTrackers { .. } => true,
+        #[cfg(feature = "authentication")]
+        BugCommand::AddComment { .. }
+        | BugCommand::EditComment { .. }
         | BugCommand::DeleteComment { .. }
         | BugCommand::Create { .. }
         | BugCommand::SetDescription { .. }
@@ -2952,15 +3031,11 @@ pub(crate) fn bug_supports_json(command: &BugCommand) -> bool {
         | BugCommand::SetAssignee { .. }
         | BugCommand::Subscribe { .. }
         | BugCommand::Unsubscribe { .. }
-        | BugCommand::Subscriptions { .. }
-        | BugCommand::Attachments { .. }
         | BugCommand::AddTask { .. }
         | BugCommand::DeleteTask { .. }
         | BugCommand::Tag { .. }
         | BugCommand::LinkRemote { .. }
         | BugCommand::UnlinkRemote { .. }
-        | BugCommand::Watches { .. }
-        | BugCommand::RemoteBugTrackers { .. }
         | BugCommand::Tracker { .. } => true,
     }
 }

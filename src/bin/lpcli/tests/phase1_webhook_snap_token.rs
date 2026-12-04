@@ -50,6 +50,7 @@ fn snap(args: &[&str]) -> SnapCommand {
     }
 }
 
+#[cfg(feature = "authentication")]
 fn access_token(args: &[&str]) -> AccessTokenCommand {
     match parse(&[&["access-token"], args].concat()).command {
         Command::AccessToken(command) => command,
@@ -117,6 +118,16 @@ fn snapshot_mode(
     rendered
 }
 
+fn read_report<'a>(result: &'a CommandResult, name: &str) -> &'a Report {
+    #[cfg(not(feature = "authentication"))]
+    let _ = name;
+    match result {
+        CommandResult::Read(report) => report,
+        #[cfg(feature = "authentication")]
+        other => panic!("{name} must be a read: {other:?}"),
+    }
+}
+
 /// A read: JSON is the Launchpad body unchanged; lists (`records` is
 /// `Some`) are also snapshotted in `tsv`.
 fn assert_read(
@@ -126,9 +137,7 @@ fn assert_read(
     records: Option<usize>,
     base: &str,
 ) {
-    let CommandResult::Read(report) = result else {
-        panic!("{name} must be a read: {result:?}");
-    };
+    let report = read_report(result, name);
     assert_eq!(
         &report.json, body,
         "{name}: JSON must be the Launchpad body"
@@ -142,6 +151,7 @@ fn assert_read(
 }
 
 /// A mutation: snapshot `rich`, `plain`, and `json`, and check `--quiet`.
+#[cfg(feature = "authentication")]
 fn assert_mutation(
     name: &str,
     result: &CommandResult,
@@ -293,6 +303,7 @@ fn completed_page(base: &str, entries: Vec<Value>, limit: u32, total: u64) -> Va
     page
 }
 
+#[cfg(feature = "authentication")]
 fn access_token_json(base: &str, target: &str, id: u32, last_used: Value) -> Value {
     json!({
         "date_created": TIMESTAMP,
@@ -316,6 +327,7 @@ fn access_token_json(base: &str, target: &str, id: u32, last_used: Value) -> Val
 // ---------------------------------------------------------------------------
 
 const WEBHOOK_URL: &str = "https://api.launchpad.net/devel/launchpad/+webhook/1";
+#[cfg(feature = "authentication")]
 const TOKEN_URL: &str = "https://api.launchpad.net/devel/launchpad/+access-token/1";
 
 fn read_commands() -> Vec<Vec<&'static str>> {
@@ -325,7 +337,9 @@ fn read_commands() -> Vec<Vec<&'static str>> {
         vec!["snap", "show", "--owner", "jdoe", "--name", "my-snap"],
         vec!["snap", "find", "--owner", "jdoe"],
         vec!["snap", "builds", "--owner", "jdoe", "--name", "my-snap"],
+        #[cfg(feature = "authentication")]
         vec!["access-token", "list", "--project", "launchpad"],
+        #[cfg(feature = "authentication")]
         vec![
             "access-token",
             "list-git",
@@ -335,6 +349,7 @@ fn read_commands() -> Vec<Vec<&'static str>> {
     ]
 }
 
+#[cfg(feature = "authentication")]
 fn mutation_commands() -> Vec<Vec<&'static str>> {
     vec![
         vec![
@@ -397,7 +412,14 @@ fn every_command_supports_json_and_only_lists_support_tsv() {
                 | ["access-token", "list" | "list-git", ..]
         )
     };
-    for args in read_commands().into_iter().chain(mutation_commands()) {
+    #[cfg(feature = "authentication")]
+    let all = read_commands()
+        .into_iter()
+        .chain(mutation_commands())
+        .collect::<Vec<_>>();
+    #[cfg(not(feature = "authentication"))]
+    let all = read_commands();
+    for args in all {
         let command = parse(&args).command;
         assert!(webhook_snap_token_supports_json(&command), "{args:?}");
         assert_eq!(
@@ -417,6 +439,7 @@ fn every_command_supports_json_and_only_lists_support_tsv() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn quiet_is_accepted_for_mutations_and_rejected_for_reads() {
     for args in mutation_commands() {
@@ -474,9 +497,7 @@ async fn webhook_list_prints_launchpad_collection() {
         .unwrap();
     assert_read("webhook_list", &result, &body, Some(2), &server.url());
 
-    let CommandResult::Read(report) = &result else {
-        unreachable!()
-    };
+    let report = read_report(&result, "webhook_list");
     let selected = Output::fixed(OutputMode::Json, false, 100)
         .with_fields(&["delivery_url", "active"])
         .render(report);
@@ -560,6 +581,7 @@ async fn empty_lists_print_the_empty_message_and_an_empty_collection() {
 // Webhook mutations
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn webhook_create_prints_the_created_entry_and_quiet_prints_self_link() {
     let mut server = mockito::Server::new_async().await;
@@ -621,6 +643,7 @@ async fn webhook_create_prints_the_created_entry_and_quiet_prints_self_link() {
     read_back.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn webhook_ping_prints_the_delivery_entry() {
     let mut server = mockito::Server::new_async().await;
@@ -653,6 +676,7 @@ async fn webhook_ping_prints_the_delivery_entry() {
     read_back.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn webhook_delete_prints_an_lpcli_object_and_quiet_prints_nothing() {
     let mut server = mockito::Server::new_async().await;
@@ -1025,9 +1049,7 @@ async fn snap_show_last_build_prints_recipe_and_completed_page() {
     )
     .await
     .unwrap();
-    let CommandResult::Read(report) = &plain else {
-        panic!("snap show must be a read");
-    };
+    let report = read_report(&plain, "snap show");
     assert_eq!(report.json, snap_body);
 
     let result = snap_result(
@@ -1217,6 +1239,7 @@ fn snap_cli_rejects_invalid_path_segments() {
 // Snap mutations
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn snap_request_builds_prints_the_build_request_entry() {
     let mut server = mockito::Server::new_async().await;
@@ -1287,6 +1310,7 @@ async fn snap_request_builds_prints_the_build_request_entry() {
 // Access-token reads
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn access_token_list_prints_launchpad_collection() {
     let mut server = mockito::Server::new_async().await;
@@ -1312,6 +1336,7 @@ async fn access_token_list_prints_launchpad_collection() {
     list.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn access_token_list_git_prints_launchpad_collection() {
     let mut server = mockito::Server::new_async().await;
@@ -1346,6 +1371,7 @@ async fn access_token_list_git_prints_launchpad_collection() {
 // ---------------------------------------------------------------------------
 
 /// The secret is the only result, so every mode, and `--quiet`, prints it.
+#[cfg(feature = "authentication")]
 fn assert_issued_secret(name: &str, result: &CommandResult, base: &str) {
     let expected = json!({"lpcli": {"secret": TOKEN_SECRET}});
     for mode in MODES {
@@ -1359,6 +1385,7 @@ fn assert_issued_secret(name: &str, result: &CommandResult, base: &str) {
     assert_mutation(name, result, &expected, Some(TOKEN_SECRET), base);
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn access_token_issue_prints_the_secret_even_when_quiet() {
     let mut server = mockito::Server::new_async().await;
@@ -1396,6 +1423,7 @@ async fn access_token_issue_prints_the_secret_even_when_quiet() {
     issue.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn access_token_issue_git_prints_the_secret_even_when_quiet() {
     let mut server = mockito::Server::new_async().await;
@@ -1430,6 +1458,7 @@ async fn access_token_issue_git_prints_the_secret_even_when_quiet() {
     issue.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn access_token_revoke_prints_an_lpcli_object_and_quiet_prints_nothing() {
     let mut server = mockito::Server::new_async().await;
@@ -1455,6 +1484,7 @@ async fn access_token_revoke_prints_an_lpcli_object_and_quiet_prints_nothing() {
     revoke.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn quiet_lines_cannot_inject_terminal_controls() {
     let result = CommandResult::Mutation {
@@ -1468,6 +1498,7 @@ fn quiet_lines_cannot_inject_terminal_controls() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn secret_issuance_mutations_are_marked_sensitive_and_bypass_pager() {
     let sensitive_result = access_token_issued_report(TOKEN_SECRET.into());

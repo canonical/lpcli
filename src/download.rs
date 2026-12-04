@@ -685,6 +685,7 @@ fn extract_filename(url: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::test_client_with_optional_auth;
 
     #[test]
     fn milestone_progress_reports_once_per_crossing_and_reports_final_bytes() {
@@ -913,7 +914,7 @@ mod tests {
     async fn download_files_with_progress_skips_mkdir_on_empty_and_redacts_failures() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("never-created");
-        let client = LaunchpadClient::new(None);
+        let client = LaunchpadClient::anonymous();
         let empty = download_files_with_progress(&client, &[], &target, ProgressMode::Plain)
             .await
             .unwrap();
@@ -963,12 +964,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let empty_dir = dir.path().join("empty-logs");
-        let client = LaunchpadClient::new(Some(crate::auth::Credentials::new(
-            "lpcli",
-            "tok",
-            "topsecret",
-        )))
-        .with_base_url(base.clone());
+        let client = test_client_with_optional_auth(base.clone(), "tok", "topsecret");
 
         assert!(
             download_named_public_files_with_progress(&client, &[], &empty_dir, ProgressMode::None)
@@ -1055,7 +1051,7 @@ mod tests {
         let existing = dir.path().join("keep.txt");
         std::fs::write(&existing, b"original").unwrap();
 
-        let client = LaunchpadClient::new(None).with_base_url(base.clone());
+        let client = LaunchpadClient::anonymous().with_base_url(base.clone());
         let err = download_public_file(&client, &format!("{base}/+files/missing.log"), &existing)
             .await
             .unwrap_err();

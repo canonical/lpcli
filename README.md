@@ -1060,12 +1060,26 @@ tokio = { version = "1", features = ["full"] }
 
 ### Unauthenticated usage
 
+Library and CLI users who only read public Launchpad data can opt out of the
+default `authentication` feature (`default-features = false` or
+`cargo build --locked --release --no-default-features`) to omit the OAuth,
+keyring, and hardware-token dependencies and compile out mutation APIs while
+still retaining public read wrappers and an anonymous-only `lpcli` binary.
+`LaunchpadClient::anonymous()` (or `LaunchpadClient::default()`) works in either
+feature configuration. The default `authentication` feature enables OAuth,
+hardware-bound tokens, personal access tokens, and mutation commands/APIs.
+
+```toml
+[dependencies]
+lpcli = { git = "https://github.com/canonical/lpcli", default-features = false }
+```
+
 ```rust
 use lpcli::{client::LaunchpadClient, bugs};
 
 #[tokio::main]
 async fn main() -> lpcli::error::Result<()> {
-    let lp = LaunchpadClient::new(None);
+    let lp = LaunchpadClient::anonymous();
     let bug = bugs::get_bug(&lp, 123456).await?;
     println!("Bug #{}: {}", bug.id, bug.title);
     Ok(())
@@ -1242,6 +1256,11 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --all-features
 cargo build --locked --all-targets --all-features
 cargo test --locked --all-targets --all-features
 cargo test --locked --doc
+cargo clippy --locked --no-default-features --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --no-default-features
+cargo build --locked --no-default-features --all-targets
+cargo test --locked --no-default-features --all-targets
+cargo test --locked --no-default-features --doc
 ```
 
 CI also checks tracked filenames for ASCII-only names, audits dependencies

@@ -10,7 +10,7 @@
 //! | [`get_snap_pending_builds`] | List pending builds for a snap |
 //! | [`get_snap_completed_builds`] | List recent completed builds for a snap |
 //! | [`get_snap_completed_builds_for_url_raw`] | Fetch completed builds from a resolved snap URL |
-//! | [`request_snap_builds`] | Request builds for a snap recipe |
+//! | `request_snap_builds` | Request builds for a snap recipe *(requires `authentication`)* |
 //! | [`resolve_snap_url`] | Resolve a project-scoped recipe from a 404 |
 //!
 //! Reads and entry-creating mutations also have `*_raw` counterparts that
@@ -23,6 +23,7 @@
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "authentication")]
 use std::collections::HashMap;
 
 use crate::client::{Collection, LaunchpadClient, Raw};
@@ -94,6 +95,8 @@ pub struct SnapBuild {
 }
 
 /// A request to build a snap for multiple architectures.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapBuildRequest {
     /// Request status: `"Pending"`, `"Failed"`, or `"Completed"`.
@@ -454,6 +457,8 @@ fn completed_builds_path(snap_path: &str, limit: u32) -> String {
 ///
 /// `pocket` is one of: `"Release"`, `"Security"`, `"Updates"`,
 /// `"Proposed"`, `"Backports"`.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn request_snap_builds(
     client: &LaunchpadClient,
     snap: &SnapRef<'_>,
@@ -471,6 +476,8 @@ pub async fn request_snap_builds(
 ///
 /// If Launchpad accepts the request but reading it back from the reported
 /// location fails, returns [`LpError::Partial`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn request_snap_builds_raw(
     client: &LaunchpadClient,
     snap: &SnapRef<'_>,
@@ -483,6 +490,7 @@ pub async fn request_snap_builds_raw(
         .await
 }
 
+#[cfg(feature = "authentication")]
 async fn request_snap_builds_location(
     client: &LaunchpadClient,
     snap: &SnapRef<'_>,
@@ -582,6 +590,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "authentication")]
     #[test]
     fn snap_build_request_deserialise() {
         let json = r#"{
@@ -640,7 +649,7 @@ mod tests {
 
     #[tokio::test]
     async fn completed_builds_rejects_zero_limit() {
-        let client = LaunchpadClient::new(None);
+        let client = LaunchpadClient::anonymous();
         let snap = SnapRef {
             owner: "jdoe",
             project: None,
@@ -669,7 +678,7 @@ mod tests {
     async fn resolve_snap_url_rejects_untrusted_or_malformed_self_links() {
         let mut server = mockito::Server::new_async().await;
         let base = server.url();
-        let client = LaunchpadClient::new(None).with_base_url(base.clone());
+        let client = LaunchpadClient::anonymous().with_base_url(base.clone());
         let snap = SnapRef {
             owner: "jdoe",
             project: None,
@@ -747,7 +756,7 @@ mod tests {
     async fn resolve_snap_url_preserves_not_found_for_unknown_owner_and_propagates_5xx() {
         let mut server = mockito::Server::new_async().await;
         let base = server.url();
-        let client = LaunchpadClient::new(None).with_base_url(base.clone());
+        let client = LaunchpadClient::anonymous().with_base_url(base.clone());
         let snap = SnapRef {
             owner: "nonexistent",
             project: None,
@@ -795,7 +804,7 @@ mod tests {
     async fn resolve_snap_url_ambiguous_handles_missing_links_and_sanitizes() {
         let mut server = mockito::Server::new_async().await;
         let base = server.url();
-        let client = LaunchpadClient::new(None).with_base_url(base.clone());
+        let client = LaunchpadClient::anonymous().with_base_url(base.clone());
         let snap = SnapRef {
             owner: "jdoe",
             project: None,
@@ -868,11 +877,12 @@ mod tests {
         mock_dirty.assert_async().await;
     }
 
+    #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn request_snap_builds_resolves_project_and_blocks_cross_origin_redirect() {
         let mut server = mockito::Server::new_async().await;
         let base = server.url();
-        let client = LaunchpadClient::new(None).with_base_url(base.clone());
+        let client = LaunchpadClient::anonymous().with_base_url(base.clone());
         let snap = SnapRef {
             owner: "jdoe",
             project: None,

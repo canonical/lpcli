@@ -56,6 +56,11 @@ lpcli --format json --fields title bug search --target ubuntu --package rustc-1.
   code 2) when stdin is not a terminal. Many commands, including common reads
   such as `bug show` and `bug search`, require authentication — do not assume
   any command works anonymously. Exit code 3 means the user is not logged in.
+- If `lpcli login` is an unrecognized subcommand, the binary was built
+  without the `authentication` feature: every request is anonymous, only
+  public reads are available, `--public` changes nothing, and
+  `lpcli --format json status` reports `"credentials": "none"`. Exit code 3
+  then means the data is private, not that the user should log in.
 - If the user logged in with a **hardware-bound token** (through the
   `hardware-token issue` command or `lpcli login --hardware-token`), each
   `lpcli` invocation needs a touch of their USB security key (and possibly its

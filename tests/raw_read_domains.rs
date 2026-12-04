@@ -10,13 +10,13 @@ use std::collections::BTreeSet;
 
 use httpmock::{Method::GET, Mock, MockServer};
 use lpcli::client::{Collection, LaunchpadClient};
-use lpcli::{cves, packages, people, projects, questions, specifications, translations};
+use lpcli::{cves, packages, people, projects, questions, specifications, translations, webhooks};
 use serde::Serialize;
 use serde_json::{Value, json};
 use support::Fixture;
 
 fn client(server: &MockServer) -> LaunchpadClient {
-    LaunchpadClient::new(None).with_base_url(server.base_url())
+    LaunchpadClient::anonymous().with_base_url(server.base_url())
 }
 
 /// Serve `body` for `GET path` with any query.
@@ -563,4 +563,90 @@ async fn person_bugs_and_question_messages_raw_keep_collection_metadata() {
     assert!(bugs.value.is_empty());
     assert_eq!(msgs.raw, messages);
     assert_eq!(msgs.value[0].action.as_deref(), Some("Question"));
+}
+
+#[tokio::test]
+async fn anonymous_client_default_and_webhook_reads_work_without_authentication() {
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
+    let hook_url = format!("{base}/launchpad/+webhook/1");
+
+    let hook_entry = json!({
+        "delivery_url": "https://example.com/hook",
+        "active": true,
+        "event_types": ["git:push:0.1"],
+        "target_link": format!("{base}/launchpad"),
+        "registrant_link": format!("{base}/~jdoe"),
+        "date_created": "2025-01-01T00:00:00+00:00",
+        "date_last_modified": null,
+        "self_link": hook_url,
+        "web_link": "https://launchpad.net/launchpad/+webhook/1",
+        "http_etag": "\"wh-etag\""
+    });
+    let hooks_page = json!({
+        "total_size": 1,
+        "start": 0,
+        "entries": [hook_entry]
+    });
+    let delivery_entry = json!({
+        "successful": true,
+        "response_status_code": 200,
+        "pending": false,
+        "date_sent": "2025-01-01T00:01:00+00:00",
+        "webhook_link": hook_url,
+        "self_link": format!("{hook_url}/+delivery/99"),
+        "web_link": null,
+        "payload": {"ref_changes": {}}
+    });
+    let deliveries_page = json!({
+        "total_size": 1,
+        "start": 0,
+        "entries": [delivery_entry]
+    });
+
+    let hooks_mock = mock_json(&server, "/launchpad/webhooks", &hooks_page).await;
+    let single_hook_mock = mock_json(&server, "/launchpad/+webhook/1", &hook_entry).await;
+    let deliveries_mock = mock_json(
+        &server,
+        "/launchpad/+webhook/1/deliveries",
+        &deliveries_page,
+    )
+    .await;
+
+    let anon = LaunchpadClient::anonymous().with_base_url(&base);
+    let default_client = LaunchpadClient::default().with_base_url(&base);
+    assert!(!anon.is_hardware_bound());
+    assert!(!default_client.is_hardware_bound());
+
+    let hooks_raw = webhooks::list_target_webhooks_raw(&anon, "/launchpad")
+        .await
+        .unwrap();
+    let hooks_typed = webhooks::list_target_webhooks(&default_client, "/launchpad")
+        .await
+        .unwrap();
+    assert_eq!(hooks_raw.raw, hooks_page);
+    assert_eq!(hooks_typed, hooks_raw.value);
+    assert_eq!(hooks_typed.len(), 1);
+    assert_eq!(
+        hooks_typed[0].delivery_url.as_deref(),
+        Some("https://example.com/hook")
+    );
+
+    let single_raw = webhooks::get_webhook_raw(&anon, &hook_url).await.unwrap();
+    assert_eq!(single_raw.raw, hook_entry);
+
+    let deliveries_raw = webhooks::list_deliveries_raw(&anon, &hook_url)
+        .await
+        .unwrap();
+    let deliveries_typed = webhooks::list_deliveries(&default_client, &hook_url)
+        .await
+        .unwrap();
+    assert_eq!(deliveries_raw.raw, deliveries_page);
+    assert_eq!(deliveries_typed, deliveries_raw.value);
+    assert_eq!(deliveries_typed.len(), 1);
+    assert_eq!(deliveries_typed[0].response_status_code, Some(200));
+
+    hooks_mock.assert_calls_async(2).await;
+    single_hook_mock.assert_calls_async(1).await;
+    deliveries_mock.assert_calls_async(2).await;
 }

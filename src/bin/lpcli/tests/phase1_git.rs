@@ -216,6 +216,7 @@ fn every_git_read_supports_json_and_lists_support_tsv() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn git_reads_reject_quiet() {
     let cli = Cli::try_parse_from(["lpcli", "--quiet", "git", "show", "--path", REPO]).unwrap();

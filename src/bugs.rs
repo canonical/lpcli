@@ -10,42 +10,42 @@
 //! | [`get_bug`] | Fetch a single bug by ID |
 //! | [`get_bug_tasks`] | List all bug tasks (project assignments) for a bug |
 //! | [`search_bugs`] | Search bugs on a project or source package |
-//! | [`create_bug`] | File a new bug |
-//! | [`add_bug_task`] | Add a new bug task to an existing bug |
-//! | [`delete_bug_task`] | Delete a bug task by its API self-link |
-//! | [`set_bug_status`] | Update the status of a bug task |
-//! | [`set_bug_importance`] | Update the importance of a bug task |
-//! | [`set_bug_assignee`] | Assign a bug task to a Launchpad user |
-//! | [`add_bug_comment`] | Add a comment to a bug |
-//! | [`edit_bug_comment`] | Edit a comment's text in place |
+//! | `create_bug` | File a new bug *(requires `authentication`)* |
+//! | `add_bug_task` | Add a new bug task to an existing bug *(requires `authentication`)* |
+//! | `delete_bug_task` | Delete a bug task by its API self-link *(requires `authentication`)* |
+//! | `set_bug_status` | Update the status of a bug task *(requires `authentication`)* |
+//! | `set_bug_importance` | Update the importance of a bug task *(requires `authentication`)* |
+//! | `set_bug_assignee` | Assign a bug task to a Launchpad user *(requires `authentication`)* |
+//! | `add_bug_comment` | Add a comment to a bug *(requires `authentication`)* |
+//! | `edit_bug_comment` | Edit a comment's text in place *(requires `authentication`)* |
 //! | [`get_bug_comments`] | List comments on a bug |
-//! | [`delete_bug_comment`] | Delete a comment from a bug |
-//! | [`set_bug_description`] | Replace the description of a bug |
-//! | [`set_bug_tags`] | Replace the tag list on a bug |
-//! | [`mark_bug_as_duplicate`] | Mark a bug as a duplicate of another bug |
-//! | [`unmark_bug_as_duplicate`] | Remove a bug's duplicate marker |
+//! | `delete_bug_comment` | Delete a comment from a bug *(requires `authentication`)* |
+//! | `set_bug_description` | Replace the description of a bug *(requires `authentication`)* |
+//! | `set_bug_tags` | Replace the tag list on a bug *(requires `authentication`)* |
+//! | `mark_bug_as_duplicate` | Mark a bug as a duplicate of another bug *(requires `authentication`)* |
+//! | `unmark_bug_as_duplicate` | Remove a bug's duplicate marker *(requires `authentication`)* |
 //! | [`get_bug_tracker_by_name`] | Fetch a bug tracker by name |
 //! | [`get_bug_trackers`] | List registered remote bug trackers |
 //! | [`get_bug_tracker`] | Fetch a bug tracker by API self-link |
-//! | [`add_bug_watch`] | Create a new bug watch on a bug |
+//! | `add_bug_watch` | Create a new bug watch on a bug *(requires `authentication`)* |
 //! | [`get_bug_watches`] | List all bug watches for a bug |
 //! | [`get_bug_watch`] | Fetch a bug watch by API self-link |
-//! | [`set_bug_watch`] | Link a bug task to a bug watch |
-//! | [`unset_bug_watch`] | Unlink a bug watch from a bug task |
-//! | [`link_bug_task_remote`] | Look up tracker, create/find watch, validate URL, and link bug task |
+//! | `set_bug_watch` | Link a bug task to a bug watch *(requires `authentication`)* |
+//! | `unset_bug_watch` | Unlink a bug watch from a bug task *(requires `authentication`)* |
+//! | `link_bug_task_remote` | Look up tracker, create/find watch, validate URL, and link bug task *(requires `authentication`)* |
 //! | [`find_bug_tracker_by_base_url`] | Find a tracker by base URL (`queryByBaseURL`) |
-//! | [`ensure_bug_tracker`] | Register a tracker if missing (`ensureBugTracker`) |
-//! | [`ensure_github_bug_tracker`] | Find/register the `auto-github-` tracker for a GitHub repo |
+//! | `ensure_bug_tracker` | Register a tracker if missing (`ensureBugTracker`) *(requires `authentication`)* |
+//! | `ensure_github_bug_tracker` | Find/register the `auto-github-` tracker for a GitHub repo *(requires `authentication`)* |
 //! | [`parse_github_bug_ref`] | Parse `owner/repo#N` or a GitHub URL into a [`GitHubBugRef`] |
 //! | [`validate_github_watch_url`] | Validate a watch URL shape for a [`GitHubBugRef`] |
-//! | [`link_github_bug_task`] | Ensure tracker + watch, validate URL, and link the task |
+//! | `link_github_bug_task` | Ensure tracker + watch, validate URL, and link the task *(requires `authentication`)* |
 //!
 //! # Exact Launchpad JSON
 //!
 //! Reads and mutations that produce Launchpad entries have `_raw`
 //! counterparts (for example [`get_bug_raw`], [`get_bug_tasks_raw`],
-//! [`create_bug_raw`], [`set_bug_status_raw`] and
-//! [`link_bug_task_remote_raw`]) that return [`Raw`] values: the typed value
+//! `create_bug_raw`, `set_bug_status_raw` and
+//! `link_bug_task_remote_raw`) that return [`Raw`] values: the typed value
 //! together with the JSON exactly as Launchpad returned it. Lists use
 //! Launchpad's collection shape with every page fetched.
 //!
@@ -54,7 +54,7 @@
 //! unreadable response, or a failed later step), returns
 //! [`LpError::Partial`] with recovery guidance, and invalid caller input is
 //! reported as [`LpError::Usage`]. The typed counterparts keep their
-//! historical error variants, except that [`delete_bug_comment`] reports a
+//! historical error variants, except that `delete_bug_comment` reports a
 //! partially applied deletion as [`LpError::Partial`] and a zero
 //! [`search_bug_trackers`] limit is an [`LpError::Usage`].
 
@@ -549,6 +549,8 @@ fn search_tasks_url(
 }
 
 /// File a new bug on a Launchpad project.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn create_bug(
     client: &LaunchpadClient,
     target: &str,
@@ -566,6 +568,8 @@ pub async fn create_bug(
 /// If Launchpad accepts the bug but its location cannot be trusted or the
 /// bug cannot be read back, returns [`LpError::Partial`]: the bug may
 /// already exist, so check before retrying to avoid filing a duplicate.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn create_bug_raw(
     client: &LaunchpadClient,
     target: &str,
@@ -582,6 +586,7 @@ pub async fn create_bug_raw(
     read_created_raw(client, &location, "Filing the bug", &guidance).await
 }
 
+#[cfg(feature = "authentication")]
 async fn create_bug_location(
     client: &LaunchpadClient,
     target: &str,
@@ -604,6 +609,8 @@ async fn create_bug_location(
 /// (e.g. `"https://api.launchpad.net/devel/ubuntu/noble/+source/linux"`).
 ///
 /// Returns the newly created [`BugTask`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn add_bug_task(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -620,6 +627,8 @@ pub async fn add_bug_task(
 ///
 /// If Launchpad accepts the task but it cannot be confirmed, returns
 /// [`LpError::Partial`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn add_bug_task_raw(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -635,6 +644,7 @@ pub async fn add_bug_task_raw(
     read_created_raw(client, &location, "Adding the bug task", &guidance).await
 }
 
+#[cfg(feature = "authentication")]
 async fn add_bug_task_location(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -654,6 +664,8 @@ async fn add_bug_task_location(
 /// The `task_url` must be the full Launchpad API URL returned in the
 /// `self_link` field of a [`BugTask`] (e.g. the value from
 /// [`get_bug_tasks`]).
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn delete_bug_task(client: &LaunchpadClient, task_url: &str) -> Result<()> {
     client.delete_url_ok(task_url).await
 }
@@ -662,6 +674,8 @@ pub async fn delete_bug_task(client: &LaunchpadClient, task_url: &str) -> Result
 ///
 /// The status is converted to its Launchpad API form (e.g.
 /// [`BugTaskStatus::WontFix`] is sent as `"Won't Fix"`).
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn set_bug_status(
     client: &LaunchpadClient,
     task_url: &str,
@@ -681,6 +695,8 @@ pub async fn set_bug_status(
 ///
 /// If Launchpad accepts the change but its response cannot be read,
 /// returns [`LpError::Partial`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn set_bug_status_raw(
     client: &LaunchpadClient,
     task_url: &str,
@@ -691,6 +707,8 @@ pub async fn set_bug_status_raw(
 }
 
 /// Update the importance of a bug task identified by its API self-link.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn set_bug_importance(
     client: &LaunchpadClient,
     task_url: &str,
@@ -710,6 +728,8 @@ pub async fn set_bug_importance(
 ///
 /// If Launchpad accepts the change but its response cannot be read,
 /// returns [`LpError::Partial`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn set_bug_importance_raw(
     client: &LaunchpadClient,
     task_url: &str,
@@ -729,6 +749,8 @@ pub async fn set_bug_importance_raw(
 /// ```
 ///
 /// The updated [`BugTask`] is returned on success.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn set_bug_assignee(
     client: &LaunchpadClient,
     task_url: &str,
@@ -747,6 +769,8 @@ pub async fn set_bug_assignee(
 ///
 /// If Launchpad accepts the change but its response cannot be read,
 /// returns [`LpError::Partial`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn set_bug_assignee_raw(
     client: &LaunchpadClient,
     task_url: &str,
@@ -757,6 +781,7 @@ pub async fn set_bug_assignee_raw(
 }
 
 /// PATCH a bug task and keep the exact entry Launchpad returned.
+#[cfg(feature = "authentication")]
 async fn patch_task_raw(
     client: &LaunchpadClient,
     task_url: &str,
@@ -773,6 +798,8 @@ async fn patch_task_raw(
 /// The Launchpad `newMessage` operation returns `201 Created` with an empty
 /// body (the new message URL is in the `Location` header), so this function
 /// returns `()` rather than trying to deserialise a response object.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn add_bug_comment(client: &LaunchpadClient, bug_id: u64, comment: &str) -> Result<()> {
     use std::collections::HashMap;
     let mut params = HashMap::new();
@@ -789,6 +816,8 @@ pub async fn add_bug_comment(client: &LaunchpadClient, bug_id: u64, comment: &st
 /// If Launchpad accepts the comment but it cannot be confirmed (no trusted
 /// `Location`, or a failed read-back), returns [`LpError::Partial`]: the
 /// comment may already be posted, so check before retrying.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn add_bug_comment_raw(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -824,6 +853,8 @@ pub async fn add_bug_comment_raw(
 /// or the comment is deleted, [`crate::error::LpError::Unauthorized`] if the
 /// user is not the author, and [`LpError::Partial`] if the edit was applied but
 /// the updated entry could not be read back.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn edit_bug_comment(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -842,6 +873,8 @@ pub async fn edit_bug_comment(
 /// As for [`edit_bug_comment()`], except that a successful edit whose read-back
 /// fails returns [`LpError::Partial`]: the text was already changed, so check
 /// the comment before retrying.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn edit_bug_comment_raw(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -894,6 +927,7 @@ pub async fn edit_bug_comment_raw(
 /// suffix in the comment's `self_link` and the rich `#N` label. Deleted
 /// comments stay in the collection, so positions remain stable. An `index`
 /// member is preferred when Launchpad does send one.
+#[cfg(feature = "authentication")]
 fn find_bug_comment(
     comments: &[BugComment],
     bug_id: u64,
@@ -911,6 +945,7 @@ fn find_bug_comment(
         })
 }
 
+#[cfg(feature = "authentication")]
 fn validate_bug_comment_url<'a>(client: &LaunchpadClient, comment_url: &'a str) -> Result<&'a str> {
     let trimmed = comment_url.trim();
     ensure_same_api_origin(client, trimmed, "Comment URL")?;
@@ -932,6 +967,7 @@ fn validate_bug_comment_url<'a>(client: &LaunchpadClient, comment_url: &'a str) 
     Ok(trimmed)
 }
 
+#[cfg(feature = "authentication")]
 fn validate_bug_attachment_url<'a>(
     client: &LaunchpadClient,
     attachment_url: &'a str,
@@ -956,6 +992,7 @@ fn validate_bug_attachment_url<'a>(
     Ok(trimmed)
 }
 
+#[cfg(feature = "authentication")]
 fn has_numeric_resource_tail(path: &str, marker: &str) -> bool {
     let mut parts = path.trim_end_matches('/').rsplit('/');
     let Some(id) = parts.next() else {
@@ -967,6 +1004,7 @@ fn has_numeric_resource_tail(path: &str, marker: &str) -> bool {
     segment == marker && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
 }
 
+#[cfg(feature = "authentication")]
 fn is_launchpad_permission_401(message: &str) -> bool {
     let trimmed = message.trim();
     if trimmed.is_empty()
@@ -991,6 +1029,7 @@ fn is_launchpad_permission_401(message: &str) -> bool {
 }
 
 /// Explain an author-only comment edit when Launchpad denies permission.
+#[cfg(feature = "authentication")]
 fn comment_permission_error(error: LpError, bug_id: u64, comment_index: u64) -> LpError {
     let desc_hint = if comment_index == 0 {
         " (Comment #0 is the bug description; use `lpcli bug set-description` to edit it.)"
@@ -1061,6 +1100,8 @@ pub async fn get_bug_comments_raw(
 /// exist, or [`crate::error::LpError::Unauthorized`] if the user is not
 /// permitted to delete the comment. If some attachments were already removed
 /// when a later step fails, returns [`LpError::Partial`] naming them.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn delete_bug_comment(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1125,6 +1166,8 @@ pub async fn delete_bug_comment(
 }
 
 /// Parameters for adding a bug attachment.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 #[derive(Debug, Clone, Default)]
 pub struct AddAttachmentParams<'a> {
     /// Comment text associated with the attachment.
@@ -1146,6 +1189,8 @@ pub struct AddAttachmentParams<'a> {
 ///
 /// Either `params.file_path` or `params.url` must be provided.
 /// Returns the API URL (`Location` header) of the newly created attachment.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn add_bug_attachment(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1165,6 +1210,8 @@ pub async fn add_bug_attachment(
 /// Returns [`LpError::Usage`] before any request unless exactly one of
 /// `params.file_path` and `params.url` is given. If Launchpad accepts the
 /// attachment but it cannot be confirmed, returns [`LpError::Partial`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn add_bug_attachment_raw(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1188,6 +1235,7 @@ pub async fn add_bug_attachment_raw(
 }
 
 /// Build the `addAttachment` multipart form, reading any local file.
+#[cfg(feature = "authentication")]
 async fn attachment_form(params: &AddAttachmentParams<'_>) -> Result<reqwest::multipart::Form> {
     use reqwest::multipart::{Form, Part};
 
@@ -1276,6 +1324,8 @@ pub async fn get_bug_attachments_raw(
 /// locked to comment-only), and 404 if the bug does not exist.
 ///
 /// Returns the updated [`Bug`] on success.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn set_bug_description(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1293,6 +1343,8 @@ pub async fn set_bug_description(
 ///
 /// If Launchpad accepts the change but its response cannot be read,
 /// returns [`LpError::Partial`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn set_bug_description_raw(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1309,6 +1361,8 @@ pub async fn set_bug_description_raw(
 /// current tags, modify the list, then call this function.
 ///
 /// Returns the updated [`Bug`] on success.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn set_bug_tags(client: &LaunchpadClient, bug_id: u64, tags: &[String]) -> Result<Bug> {
     let url = client.url(&format!("/bugs/{bug_id}"));
     let body = serde_json::json!({ "tags": tags });
@@ -1322,6 +1376,8 @@ pub async fn set_bug_tags(client: &LaunchpadClient, bug_id: u64, tags: &[String]
 ///
 /// If Launchpad accepts the change but its response cannot be read,
 /// returns [`LpError::Partial`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn set_bug_tags_raw(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1347,6 +1403,8 @@ pub async fn set_bug_tags_raw(
 /// on an invalid target bug or information-type conflict, `status` 401/403 if
 /// the authenticated user lacks `launchpad.Edit` on the bug, or `status` 404
 /// if the bug does not exist).
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn mark_bug_as_duplicate(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1366,6 +1424,8 @@ pub async fn mark_bug_as_duplicate(
 /// Returns [`LpError::Usage`] if `bug_id` and `duplicate_of` are the same,
 /// [`LpError::Api`] if Launchpad rejects the request, and [`LpError::Partial`]
 /// if Launchpad accepts the change but its response cannot be read.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn mark_bug_as_duplicate_raw(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1385,6 +1445,8 @@ pub async fn mark_bug_as_duplicate_raw(
 /// Returns [`LpError::Api`] if Launchpad rejects the request (for example
 /// `status` 401/403 if the authenticated user lacks `launchpad.Edit` on the
 /// bug, or `status` 404 if the bug does not exist).
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn unmark_bug_as_duplicate(client: &LaunchpadClient, bug_id: u64) -> Result<Bug> {
     let url = client.url(&format!("/bugs/{bug_id}"));
     let body = serde_json::json!({ "duplicate_of_link": null });
@@ -1399,6 +1461,8 @@ pub async fn unmark_bug_as_duplicate(client: &LaunchpadClient, bug_id: u64) -> R
 /// Returns [`LpError::Api`] if Launchpad rejects the request, and
 /// [`LpError::Partial`] if Launchpad accepts the change but its response
 /// cannot be read.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn unmark_bug_as_duplicate_raw(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1408,6 +1472,7 @@ pub async fn unmark_bug_as_duplicate_raw(
 }
 
 /// Validate a duplicate target and return its API link.
+#[cfg(feature = "authentication")]
 fn duplicate_of_url(client: &LaunchpadClient, bug_id: u64, duplicate_of: u64) -> Result<String> {
     if bug_id == duplicate_of {
         return Err(LpError::Usage(format!(
@@ -1418,6 +1483,7 @@ fn duplicate_of_url(client: &LaunchpadClient, bug_id: u64, duplicate_of: u64) ->
 }
 
 /// PATCH a bug and keep the exact entry Launchpad returned.
+#[cfg(feature = "authentication")]
 async fn patch_bug_raw(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1454,6 +1520,8 @@ pub struct BugSubscription {
 /// (e.g. `"https://api.launchpad.net/devel/~jdoe"`).
 ///
 /// Returns the new [`BugSubscription`] record.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn subscribe_to_bug(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1475,6 +1543,8 @@ pub async fn subscribe_to_bug(
 ///
 /// If Launchpad accepts the subscription but its response cannot be read,
 /// returns [`LpError::Partial`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn subscribe_to_bug_raw(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1496,6 +1566,8 @@ pub async fn subscribe_to_bug_raw(
 /// Unsubscribe a person from a bug.
 ///
 /// `person_url` must be the full Launchpad API URL for the person.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn unsubscribe_from_bug(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1744,6 +1816,8 @@ pub async fn get_bug_tracker_raw(
 /// untrusted or missing `Location`, or a failed or malformed read-back (which
 /// also names the watch and its web-UI page). The original error text is
 /// preserved in the message.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn add_bug_watch(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1770,6 +1844,8 @@ pub async fn add_bug_watch(
 /// `Location`, or a failed or malformed read-back) are reported as
 /// [`LpError::Partial`] with the same recovery guidance as
 /// [`add_bug_watch()`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn add_bug_watch_raw(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1786,6 +1862,7 @@ pub async fn add_bug_watch_raw(
     .await
 }
 
+#[cfg(feature = "authentication")]
 async fn add_bug_watch_inner(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1820,6 +1897,7 @@ async fn add_bug_watch_inner(
 /// Build the error for a bug watch that Launchpad created but that could not
 /// be read back: the watch exists and can only be deleted in the web UI, so
 /// the error names it while preserving the original failure.
+#[cfg(feature = "authentication")]
 fn created_watch_read_failure(
     bug_id: u64,
     location: &str,
@@ -1869,6 +1947,8 @@ pub async fn get_bug_watch_raw(client: &LaunchpadClient, watch_url: &str) -> Res
 ///
 /// Setting the bug watch makes the task follow the remote bug's status.
 /// Returns the updated [`BugTask`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn set_bug_watch(
     client: &LaunchpadClient,
     task_url: &str,
@@ -1887,6 +1967,8 @@ pub async fn set_bug_watch(
 ///
 /// If Launchpad accepts the change but its response cannot be read,
 /// returns [`LpError::Partial`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn set_bug_watch_raw(
     client: &LaunchpadClient,
     task_url: &str,
@@ -1901,6 +1983,8 @@ pub async fn set_bug_watch_raw(
 /// `task_url` must be the API self-link of the bug task.
 ///
 /// Returns the updated [`BugTask`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn unset_bug_watch(client: &LaunchpadClient, task_url: &str) -> Result<BugTask> {
     let body = serde_json::json!({ "bug_watch_link": null });
     client.patch_url_with_value(task_url, &body).await
@@ -1913,6 +1997,8 @@ pub async fn unset_bug_watch(client: &LaunchpadClient, task_url: &str) -> Result
 ///
 /// If Launchpad accepts the change but its response cannot be read,
 /// returns [`LpError::Partial`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn unset_bug_watch_raw(client: &LaunchpadClient, task_url: &str) -> Result<Raw<BugTask>> {
     let body = serde_json::json!({ "bug_watch_link": null });
     patch_task_raw(client, task_url, &body, "Unlinking the bug task").await
@@ -1964,6 +2050,8 @@ pub async fn unset_bug_watch_raw(client: &LaunchpadClient, task_url: &str) -> Re
 /// afterwards — the watch may remain on the bug (the REST API cannot delete
 /// watches); the error names the watch and its web-UI page, and points at
 /// `lpcli bug watches` for verification before retrying or deleting it.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn link_bug_task_remote(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -1994,6 +2082,8 @@ pub async fn link_bug_task_remote(
 /// [`LpError::Usage`]. When a watch was created and a later step fails, or
 /// the linked task cannot be read back, returns [`LpError::Partial`] with the
 /// same cleanup guidance as [`link_bug_task_remote()`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn link_bug_task_remote_raw(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -2012,6 +2102,7 @@ pub async fn link_bug_task_remote_raw(
     .await
 }
 
+#[cfg(feature = "authentication")]
 async fn link_bug_task_remote_inner(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -2320,6 +2411,8 @@ pub async fn find_bug_tracker_by_base_url_raw(
 }
 
 /// Parameters for [`ensure_bug_tracker`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnsureBugTrackerParams<'a> {
     /// Base URL of the tracker (e.g. `https://github.com/owner/repo/issues`).
@@ -2346,6 +2439,8 @@ pub struct EnsureBugTrackerParams<'a> {
 /// `tracker` is authoritative: `ensureBugTracker` keys on `base_url` and
 /// returns an existing tracker unchanged (ignoring any requested name and
 /// type), so always use the returned [`BugTracker`] fields.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnsureBugTrackerOutcome {
     /// The tracker registered for the base URL.
@@ -2358,6 +2453,8 @@ pub struct EnsureBugTrackerOutcome {
 
 /// The tracker found or created by [`ensure_bug_tracker_raw`], with its
 /// exact Launchpad JSON.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnsureBugTrackerRawOutcome {
     /// The tracker registered for the base URL, as Launchpad returned it.
@@ -2399,6 +2496,8 @@ pub struct EnsureBugTrackerRawOutcome {
 /// missing `Location`, or a failed or malformed read-back) are reported as
 /// [`LpError::Other`], preserving the original error text, because the
 /// tracker may already exist.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn ensure_bug_tracker(
     client: &LaunchpadClient,
     params: &EnsureBugTrackerParams<'_>,
@@ -2421,6 +2520,8 @@ pub async fn ensure_bug_tracker(
 /// (an untrusted or missing `Location`, a failed read-back, or a created
 /// tracker that does not match the request) are reported as
 /// [`LpError::Partial`] with the same guidance as [`ensure_bug_tracker()`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn ensure_bug_tracker_raw(
     client: &LaunchpadClient,
     params: &EnsureBugTrackerParams<'_>,
@@ -2428,6 +2529,7 @@ pub async fn ensure_bug_tracker_raw(
     ensure_bug_tracker_inner(client, params, ErrorStyle::Partial).await
 }
 
+#[cfg(feature = "authentication")]
 async fn ensure_bug_tracker_inner(
     client: &LaunchpadClient,
     params: &EnsureBugTrackerParams<'_>,
@@ -2532,6 +2634,7 @@ async fn ensure_bug_tracker_inner(
 /// Guidance for a tracker registration that Launchpad accepted but whose
 /// result could not be confirmed. Registration is keyed by base URL, so a
 /// retry finds the tracker rather than creating a duplicate.
+#[cfg(feature = "authentication")]
 fn unconfirmed_tracker_guidance(base_url: &str) -> String {
     format!(
         "The bug tracker for base_url '{base_url}' may have been created; check \
@@ -2547,6 +2650,7 @@ fn unconfirmed_tracker_guidance(base_url: &str) -> String {
 /// requests both base URLs must additionally be strict canonical GitHub
 /// issues URLs for the same lowercased owner/repo pair. The tracker is never
 /// modified on mismatch.
+#[cfg(feature = "authentication")]
 fn validate_ensure_tracker_result(
     tracker: &BugTracker,
     params: &EnsureBugTrackerParams<'_>,
@@ -2605,6 +2709,8 @@ fn validate_ensure_tracker_result(
 /// tracker is mis-configured (for example the registered `github-issues`
 /// tracker, which is typed `Google Code`). No tracker is modified on
 /// validation failure.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn ensure_github_bug_tracker(
     client: &LaunchpadClient,
     github_ref: &GitHubBugRef,
@@ -2618,6 +2724,8 @@ pub async fn ensure_github_bug_tracker(
 
 /// Like [`ensure_github_bug_tracker()`], but keep the tracker's exact
 /// Launchpad JSON. Errors are classified as for [`ensure_bug_tracker_raw()`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn ensure_github_bug_tracker_raw(
     client: &LaunchpadClient,
     github_ref: &GitHubBugRef,
@@ -2625,6 +2733,7 @@ pub async fn ensure_github_bug_tracker_raw(
     ensure_github_bug_tracker_inner(client, github_ref, ErrorStyle::Partial).await
 }
 
+#[cfg(feature = "authentication")]
 async fn ensure_github_bug_tracker_inner(
     client: &LaunchpadClient,
     github_ref: &GitHubBugRef,
@@ -2679,6 +2788,8 @@ async fn ensure_github_bug_tracker_inner(
 /// and the task cannot be linked afterwards, the watch may remain on the
 /// bug (the REST API cannot delete watches); the error names it and points
 /// at `lpcli bug watches` for verification before retrying or deleting it.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn link_github_bug_task(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -2701,6 +2812,8 @@ pub async fn link_github_bug_task(
 /// this call registered a tracker or created a watch and a later step fails,
 /// or the linked task cannot be read back, returns [`LpError::Partial`] with
 /// recovery guidance.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn link_github_bug_task_raw(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -2710,6 +2823,7 @@ pub async fn link_github_bug_task_raw(
     link_github_bug_task_inner(client, bug_id, task_url, github_ref, ErrorStyle::Partial).await
 }
 
+#[cfg(feature = "authentication")]
 async fn link_github_bug_task_inner(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -2765,12 +2879,14 @@ fn urlenc(s: &str) -> String {
 /// the `_raw` functions report already-applied changes as
 /// [`LpError::Partial`] and invalid caller input as [`LpError::Usage`],
 /// with the same message text.
+#[cfg(feature = "authentication")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ErrorStyle {
     Legacy,
     Partial,
 }
 
+#[cfg(feature = "authentication")]
 impl ErrorStyle {
     /// An error for a change Launchpad has (or may have) already applied.
     fn applied(self, message: String) -> LpError {
@@ -2795,6 +2911,7 @@ impl ErrorStyle {
 /// accepted the request but a missing or untrusted `Location` prevents read-back, so
 /// the change may exist: that becomes [`LpError::Partial`]. Other errors
 /// mean the request failed and propagate unchanged.
+#[cfg(feature = "authentication")]
 fn created_location_failure(error: LpError, guidance: &str) -> LpError {
     match error {
         LpError::Other(message) | LpError::Partial(message) => {
@@ -2806,6 +2923,7 @@ fn created_location_failure(error: LpError, guidance: &str) -> LpError {
 
 /// Read back an entry created by a successful POST, appending `guidance` to
 /// the [`LpError::Partial`] reported when that fails.
+#[cfg(feature = "authentication")]
 async fn read_created_raw<T: DeserializeOwned>(
     client: &LaunchpadClient,
     location: &str,
@@ -2822,6 +2940,7 @@ async fn read_created_raw<T: DeserializeOwned>(
 }
 
 /// PATCH an entry and keep the exact entry Launchpad returned.
+#[cfg(feature = "authentication")]
 async fn patch_entry_raw<T: DeserializeOwned>(
     client: &LaunchpadClient,
     url: &str,
@@ -2838,6 +2957,7 @@ async fn patch_entry_raw<T: DeserializeOwned>(
 /// A JSON error means Launchpad answered with a success status, so the change
 /// was applied even though its result cannot be shown: that is reported as
 /// [`LpError::Partial`]. HTTP and API errors propagate unchanged.
+#[cfg(feature = "authentication")]
 fn applied_response<T: DeserializeOwned>(
     response: Result<serde_json::Value>,
     description: &str,
@@ -2869,6 +2989,7 @@ fn applied_response<T: DeserializeOwned>(
 /// by string prefix or host suffix; different API-version paths on the same
 /// origin are allowed. Malformed URLs and origins that do not match the
 /// configured API are rejected.
+#[cfg(feature = "authentication")]
 fn ensure_same_api_origin(client: &LaunchpadClient, url_text: &str, what: &str) -> Result<()> {
     let api_base = client.url("/");
     let api = url::Url::parse(&api_base).map_err(|_| {
@@ -2915,6 +3036,7 @@ fn ensure_same_api_origin(client: &LaunchpadClient, url_text: &str, what: &str) 
 ///
 /// With [`ErrorStyle::Partial`], these rejections of the caller's task URL
 /// are reported as [`LpError::Usage`].
+#[cfg(feature = "authentication")]
 async fn preflight_bug_task(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -2927,6 +3049,7 @@ async fn preflight_bug_task(
     validate_preflight_task(&task, bug_id, task_url).map_err(|error| style.usage_error(error))
 }
 
+#[cfg(feature = "authentication")]
 fn validate_preflight_task(task: &BugTask, bug_id: u64, task_url: &str) -> Result<()> {
     // Fail closed: without a bug_link the task's ownership cannot be
     // verified, and an entry-shaped response that deserialises to all-None
@@ -2980,6 +3103,7 @@ fn validate_preflight_task(task: &BugTask, bug_id: u64, task_url: &str) -> Resul
 /// and a successful link whose response cannot be read, are reported as
 /// [`LpError::Partial`]; failures involving only a reused watch keep their
 /// original classification because nothing was changed.
+#[cfg(feature = "authentication")]
 async fn link_task_to_watch(
     client: &LaunchpadClient,
     bug_id: u64,
@@ -3089,6 +3213,7 @@ async fn link_task_to_watch(
 
 /// Whether `base_url` is an absolute URL with the given host (`url::Url`
 /// lowercases hosts, so the comparison is effectively case-insensitive).
+#[cfg(feature = "authentication")]
 fn base_url_host_is(base_url: &str, host: &str) -> bool {
     url::Url::parse(base_url.trim())
         .ok()
@@ -3100,6 +3225,7 @@ fn base_url_host_is(base_url: &str, host: &str) -> bool {
 /// are insignificant, while host and path are compared case-sensitively (a
 /// case-distinct path is a different tracker key, not a duplicate of the
 /// same tracker).
+#[cfg(feature = "authentication")]
 fn base_urls_equivalent(a: &str, b: &str) -> bool {
     let (a, b) = match (url::Url::parse(a.trim()), url::Url::parse(b.trim())) {
         (Ok(a), Ok(b)) => (a, b),
@@ -3124,6 +3250,7 @@ fn base_urls_equivalent(a: &str, b: &str) -> bool {
 /// stripped and the identity is `<host>/<path-after-version>` (hosts are
 /// lowercased by `url::Url`; trailing slashes, queries and fragments are
 /// ignored). Hosts are compared exactly, never by suffix.
+#[cfg(feature = "authentication")]
 fn api_resource_identity(url_text: &str) -> Option<String> {
     let url = url::Url::parse(url_text.trim()).ok()?;
     let host = url.host_str()?.to_ascii_lowercase();
@@ -3136,6 +3263,7 @@ fn api_resource_identity(url_text: &str) -> Option<String> {
 
 /// Whether a path segment names a Launchpad API version (`devel`, `beta`,
 /// `1.0`, `2011-03-25`, ...).
+#[cfg(feature = "authentication")]
 fn is_api_version_segment(segment: &str) -> bool {
     segment == "devel"
         || segment == "beta"
@@ -3244,6 +3372,7 @@ pub fn parse_github_issues_base_url(base_url: &str) -> Result<(String, String)> 
 ///
 /// With [`ErrorStyle::Partial`], a malformed `remote_bug` (caller input) is
 /// reported as [`LpError::Usage`]; tracker configuration problems are not.
+#[cfg(feature = "authentication")]
 fn github_ref_from_tracker(
     tracker: &BugTracker,
     remote_bug: &str,
@@ -3346,6 +3475,7 @@ fn validate_github_repo(repo: &str) -> Result<()> {
 
 /// Whether a watch's `remote_bug` identifier equals `number` numerically
 /// (tolerating a leading `#` and leading zeros).
+#[cfg(feature = "authentication")]
 fn remote_bug_is(remote_bug: Option<&str>, number: u64) -> bool {
     remote_bug
         .and_then(|b| b.trim().trim_start_matches('#').parse::<u64>().ok())
@@ -3354,6 +3484,7 @@ fn remote_bug_is(remote_bug: Option<&str>, number: u64) -> bool {
 
 /// Web-UI URL for deleting a bug watch (the Launchpad REST API cannot delete
 /// watches).
+#[cfg(feature = "authentication")]
 fn watch_web_url(bug_id: u64, watch: &BugWatch) -> String {
     watch.web_link.clone().unwrap_or_else(|| {
         format!(
@@ -3368,6 +3499,7 @@ fn watch_web_url(bug_id: u64, watch: &BugWatch) -> String {
 /// response), and a factory 201 can return an existing watch after a race,
 /// so one truthful message is used regardless of whether the watch was
 /// created or reused by this call.
+#[cfg(feature = "authentication")]
 fn watch_cleanup_guidance(bug_id: u64, watch: &BugWatch) -> String {
     let watch_id = watch.id().unwrap_or("<unknown>");
     let web_url = watch_web_url(bug_id, watch);
@@ -3381,6 +3513,7 @@ fn watch_cleanup_guidance(bug_id: u64, watch: &BugWatch) -> String {
 /// Build the error for a watch whose derived URL failed validation. The
 /// error names the watch, its derived URL, and its web-UI page, and points
 /// at `bug watches` for verification before retrying or deleting it.
+#[cfg(feature = "authentication")]
 fn watch_link_failure(
     bug_id: u64,
     watch: &BugWatch,
@@ -3398,6 +3531,7 @@ fn watch_link_failure(
 /// created with the original error text plus the watch-cleanup guidance.
 /// Failures for reused watches propagate unchanged (nothing irreversible
 /// was created by this call).
+#[cfg(feature = "authentication")]
 fn task_link_failure(
     bug_id: u64,
     watch: &BugWatch,
@@ -3636,7 +3770,7 @@ mod tests {
     /// trailing slash).
     #[test]
     fn bug_search_url_expands_assignee() {
-        let client = LaunchpadClient::new(None);
+        let client = LaunchpadClient::anonymous();
         let person = "assignee=https%3A%2F%2Fapi.launchpad.net%2Fdevel%2F%7Eenr0n";
         for assignee in [
             "enr0n",
@@ -3659,7 +3793,7 @@ mod tests {
     /// [`BugSearchParams::status`].
     #[test]
     fn bug_search_url_repeats_statuses() {
-        let client = LaunchpadClient::new(None);
+        let client = LaunchpadClient::anonymous();
         let statuses = ["In Progress", "Won't Fix"];
         let params = BugSearchParams {
             status: Some("New"),
@@ -3704,7 +3838,7 @@ mod tests {
 
     #[test]
     fn bug_search_url_rejects_invalid_and_untrusted_assignees() {
-        let client = LaunchpadClient::new(None);
+        let client = LaunchpadClient::anonymous();
         for bad in [
             "",
             "   ",
@@ -3743,7 +3877,7 @@ mod tests {
     #[tokio::test]
     async fn search_bugs_maps_unknown_assignee_400_to_not_found() {
         let mut server = mockito::Server::new_async().await;
-        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.url());
         let missing = server
             .mock("GET", "/ubuntu")
             .match_query(mockito::Matcher::UrlEncoded(
@@ -3972,6 +4106,7 @@ mod tests {
         assert!(GitHubBugRef::new("owner", "repo", 0).is_err());
     }
 
+    #[cfg(feature = "authentication")]
     #[test]
     fn base_urls_equivalent_follows_launchpad_permutations() {
         // Trailing slash and http/https scheme are insignificant.
@@ -4008,6 +4143,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "authentication")]
     #[test]
     fn api_resource_identity_ignores_api_version() {
         let devel = "https://api.launchpad.net/devel/bugs/bugtrackers/debbugs";
@@ -4190,6 +4326,7 @@ mod tests {
         assert_eq!(BUG_TRACKER_TYPE_GITHUB, "GitHub Issues");
     }
 
+    #[cfg(feature = "authentication")]
     #[test]
     fn remote_bug_is_compares_numerically() {
         assert!(remote_bug_is(Some("#658"), 658));
@@ -4203,9 +4340,10 @@ mod tests {
     // Remote-linking API origin guard
     // -----------------------------------------------------------------------
 
+    #[cfg(feature = "authentication")]
     #[test]
     fn ensure_same_api_origin_pure_cases() {
-        let client = LaunchpadClient::new(None).with_base_url("https://api.launchpad.net/devel");
+        let client = LaunchpadClient::anonymous().with_base_url("https://api.launchpad.net/devel");
         // Same origin: a different API-version path and an explicit default
         // port (same effective port) are both accepted.
         ensure_same_api_origin(

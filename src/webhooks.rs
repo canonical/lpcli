@@ -4,10 +4,10 @@
 //!
 //! | Function | Description |
 //! |----------|-------------|
-//! | [`create_webhook`] | Create a new webhook on a target |
+//! | `create_webhook` | Create a new webhook on a target *(requires `authentication`)* |
 //! | [`list_target_webhooks`] | List webhooks for a project, distribution, or Git repo |
-//! | [`delete_webhook`] | Delete a webhook by URL |
-//! | [`ping_webhook`] | Send a test ping delivery |
+//! | `delete_webhook` | Delete a webhook by URL *(requires `authentication`)* |
+//! | `ping_webhook` | Send a test ping delivery *(requires `authentication`)* |
 //! | [`list_deliveries`] | List recent deliveries for a webhook |
 //!
 //! Reads and entry-creating mutations also have `*_raw` counterparts that
@@ -78,6 +78,8 @@ pub struct WebhookDelivery {
 ///
 /// `event_types` is a slice of event type slugs such as
 /// `["git:push:0.1", "merge-proposal:0.1"]`.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn create_webhook(
     client: &LaunchpadClient,
     target_path: &str,
@@ -105,6 +107,8 @@ pub async fn create_webhook(
 ///
 /// If Launchpad creates the webhook but reading it back from the reported
 /// location fails, returns [`LpError::Partial`](crate::error::LpError::Partial).
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn create_webhook_raw(
     client: &LaunchpadClient,
     target_path: &str,
@@ -127,6 +131,7 @@ pub async fn create_webhook_raw(
         .await
 }
 
+#[cfg(feature = "authentication")]
 async fn create_webhook_location(
     client: &LaunchpadClient,
     target_path: &str,
@@ -154,7 +159,8 @@ async fn create_webhook_location(
 
 /// List webhooks registered on a Launchpad target.
 ///
-/// `target_path` format is the same as for [`create_webhook`].
+/// `target_path` is the API path for the target (e.g. `"/launchpad"`,
+/// `"/ubuntu"`, or `"/~person/project/+git/name"`).
 pub async fn list_target_webhooks(
     client: &LaunchpadClient,
     target_path: &str,
@@ -184,6 +190,8 @@ pub async fn get_webhook_raw(client: &LaunchpadClient, webhook_url: &str) -> Res
 /// Delete a webhook.
 ///
 /// `webhook_url` is the `self_link` of the webhook.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn delete_webhook(client: &LaunchpadClient, webhook_url: &str) -> Result<()> {
     client.delete_url_ok(webhook_url).await
 }
@@ -191,6 +199,8 @@ pub async fn delete_webhook(client: &LaunchpadClient, webhook_url: &str) -> Resu
 /// Send a test ping to a webhook.
 ///
 /// Returns the resulting [`WebhookDelivery`] record.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn ping_webhook(client: &LaunchpadClient, webhook_url: &str) -> Result<WebhookDelivery> {
     let location = client
         .post_pairs_url_created_location(webhook_url, &[("ws.op", "ping")])
@@ -205,6 +215,8 @@ pub async fn ping_webhook(client: &LaunchpadClient, webhook_url: &str) -> Result
 ///
 /// If the ping is sent but reading the delivery back from the reported
 /// location fails, returns [`LpError::Partial`](crate::error::LpError::Partial).
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn ping_webhook_raw(
     client: &LaunchpadClient,
     webhook_url: &str,

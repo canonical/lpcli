@@ -281,6 +281,7 @@ async fn package_build_logs_downloads_public_logs_skips_missing_and_reports_part
     upload_missing.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn package_build_retry_single_eligible_and_ineligible_and_quiet() {
     let mut server = isolated_mock_server().await;
@@ -398,6 +399,7 @@ async fn package_build_retry_single_eligible_and_ineligible_and_quiet() {
     no_post_202.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn package_build_retry_bulk_dry_run_confirm_and_save_logs_prevents_retry_on_backup_failure() {
     let mut server = isolated_mock_server().await;
@@ -667,6 +669,7 @@ async fn package_build_retry_bulk_dry_run_confirm_and_save_logs_prevents_retry_o
     }
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn bulk_retry_confirmation_accepts_short_yes_and_rejects_oversized_lines() {
     for accept in ["y\n", "YES\n", "  yes  \n", "yes"] {
@@ -987,54 +990,57 @@ async fn build_logs_preserves_existing_files_names_upload_logs_and_redacts_bad_u
     assert!(!shown_name.contains('\u{202E}'), "{shown_name}");
 
     // `unique_backup_path` distinguishes upload_log and skips dangling symlinks.
-    let mut used = std::collections::HashSet::new();
-    let p_build = unique_backup_path(
-        dir.path(),
-        Some("700"),
-        "build_log",
-        false,
-        "log.txt.gz",
-        &mut used,
-    );
-    let p_upload = unique_backup_path(
-        dir.path(),
-        Some("700"),
-        "upload_log",
-        false,
-        "log.txt.gz",
-        &mut used,
-    );
-    assert_eq!(p_build.file_name().unwrap(), "build-700_log.txt.gz");
-    assert_eq!(p_upload.file_name().unwrap(), "build-700_upload_log.txt.gz");
-
-    let mut forced_used = std::collections::HashSet::new();
-    let p_forced = unique_backup_path(
-        dir.path(),
-        Some("700"),
-        "upload_log",
-        true,
-        "log.txt.gz",
-        &mut forced_used,
-    );
-    assert_eq!(p_forced.file_name().unwrap(), "build-700_upload_log.txt.gz");
-
-    #[cfg(unix)]
+    #[cfg(feature = "authentication")]
     {
-        let mut sym_used = std::collections::HashSet::new();
-        std::os::unix::fs::symlink(
-            dir.path().join("missing"),
-            dir.path().join("build-701_log.txt.gz"),
-        )
-        .unwrap();
-        let p_sym = unique_backup_path(
+        let mut used = std::collections::HashSet::new();
+        let p_build = unique_backup_path(
             dir.path(),
-            Some("701"),
+            Some("700"),
             "build_log",
             false,
             "log.txt.gz",
-            &mut sym_used,
+            &mut used,
         );
-        assert_eq!(p_sym.file_name().unwrap(), "build-701_log-2.txt.gz");
+        let p_upload = unique_backup_path(
+            dir.path(),
+            Some("700"),
+            "upload_log",
+            false,
+            "log.txt.gz",
+            &mut used,
+        );
+        assert_eq!(p_build.file_name().unwrap(), "build-700_log.txt.gz");
+        assert_eq!(p_upload.file_name().unwrap(), "build-700_upload_log.txt.gz");
+
+        let mut forced_used = std::collections::HashSet::new();
+        let p_forced = unique_backup_path(
+            dir.path(),
+            Some("700"),
+            "upload_log",
+            true,
+            "log.txt.gz",
+            &mut forced_used,
+        );
+        assert_eq!(p_forced.file_name().unwrap(), "build-700_upload_log.txt.gz");
+
+        #[cfg(unix)]
+        {
+            let mut sym_used = std::collections::HashSet::new();
+            std::os::unix::fs::symlink(
+                dir.path().join("missing"),
+                dir.path().join("build-701_log.txt.gz"),
+            )
+            .unwrap();
+            let p_sym = unique_backup_path(
+                dir.path(),
+                Some("701"),
+                "build_log",
+                false,
+                "log.txt.gz",
+                &mut sym_used,
+            );
+            assert_eq!(p_sym.file_name().unwrap(), "build-701_log-2.txt.gz");
+        }
     }
 
     b1_mock.assert_async().await;
@@ -1043,6 +1049,7 @@ async fn build_logs_preserves_existing_files_names_upload_logs_and_redacts_bad_u
     log_b.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn retry_save_logs_partial_exit_7_when_retry_post_fails_after_local_backup() {
     let mut server = isolated_mock_server().await;
@@ -1129,6 +1136,7 @@ async fn retry_save_logs_partial_exit_7_when_retry_post_fails_after_local_backup
     post_forbidden.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn fallback_build_resolution_deduplicates_and_package_builds_filters_pocket() {
     let mut server = isolated_mock_server().await;

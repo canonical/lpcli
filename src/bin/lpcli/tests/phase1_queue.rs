@@ -142,13 +142,24 @@ const INFO: &[&str] = &[
 const DOWNLOAD: &[&str] = &[
     "download", "--name", "curl", "--status", "new", "--arch", "source",
 ];
+#[cfg(feature = "authentication")]
 const ACCEPT: &[&str] = &["accept", "--name", "curl", "--arch", "source"];
+#[cfg(feature = "authentication")]
 const REJECT: &[&str] = &["reject", "--name", "curl", "--arch", "source"];
 const SEARCH: &[&str] = &["search", "--status", "new"];
 
 #[test]
 fn every_queue_command_supports_json_and_only_search_supports_tsv() {
-    for argv in [SEARCH, INFO, DOWNLOAD, ACCEPT, REJECT] {
+    let commands = [
+        SEARCH,
+        INFO,
+        DOWNLOAD,
+        #[cfg(feature = "authentication")]
+        ACCEPT,
+        #[cfg(feature = "authentication")]
+        REJECT,
+    ];
+    for argv in commands {
         let command = queue_command(argv);
         let list = matches!(command, QueueCommand::Search { .. });
         assert!(queue_supports_json(&command), "{argv:?}");
@@ -160,6 +171,7 @@ fn every_queue_command_supports_json_and_only_search_supports_tsv() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn quiet_is_accepted_for_accept_and_reject_and_rejected_for_reads() {
     for argv in [ACCEPT, REJECT] {
@@ -682,6 +694,7 @@ async fn queue_download_of_a_missing_upload_is_not_found() {
 // ---------------------------------------------------------------------------
 
 /// Mock finding upload 1, the queue operation, and the read-back.
+#[cfg(feature = "authentication")]
 async fn mock_mutation(
     server: &mut mockito::Server,
     archive: &QueueArchive,
@@ -721,6 +734,7 @@ async fn mock_mutation(
     (mocks, refreshed)
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn queue_accept_prints_the_refreshed_entry_and_quiet_prints_its_self_link() {
     let mut server = isolated_mock_server().await;
@@ -772,6 +786,7 @@ async fn queue_accept_prints_the_refreshed_entry_and_quiet_prints_its_self_link(
     }
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn queue_reject_prints_the_refreshed_entry_and_quiet_prints_its_self_link() {
     let mut server = isolated_mock_server().await;
@@ -824,6 +839,7 @@ async fn queue_reject_prints_the_refreshed_entry_and_quiet_prints_its_self_link(
     }
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn queue_mutation_read_back_failure_is_partial() {
     let mut server = isolated_mock_server().await;
@@ -879,6 +895,7 @@ async fn queue_mutation_read_back_failure_is_partial() {
     refresh.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn quiet_prints_nothing_without_a_self_link_and_neutralises_controls() {
     let upload: queue::PackageUpload =

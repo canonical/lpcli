@@ -444,6 +444,7 @@ fn rich_color_applies_semantic_palette_to_fields_and_tables() {
     assert!(!uncolored.contains('\x1b'), "{uncolored}");
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn bug_mutations_color_names_and_render_warnings_in_rich_mode() {
     let name = "\x1b[1m\x1b[36m";

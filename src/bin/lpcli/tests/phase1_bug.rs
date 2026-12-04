@@ -235,6 +235,7 @@ const READS: [&str; 8] = [
     "remote-bug-trackers",
 ];
 
+#[cfg(feature = "authentication")]
 const MUTATIONS: [&str; 17] = [
     "add-comment -b 42 -m hi",
     "delete-comment -b 42 -c 1",
@@ -266,7 +267,12 @@ fn argv(format: &str, args: &str) -> Vec<String> {
 
 #[test]
 fn every_bug_read_and_mutation_accepts_json() {
-    for args in READS.iter().chain(MUTATIONS.iter()) {
+    for args in READS {
+        let cli = Cli::try_parse_from(argv("json", args)).unwrap();
+        validate_cli(&cli).unwrap_or_else(|e| panic!("{args}: {e}"));
+    }
+    #[cfg(feature = "authentication")]
+    for args in MUTATIONS {
         let cli = Cli::try_parse_from(argv("json", args)).unwrap();
         validate_cli(&cli).unwrap_or_else(|e| panic!("{args}: {e}"));
     }
@@ -278,7 +284,12 @@ fn tsv_is_only_available_for_list_reads() {
         let cli = Cli::try_parse_from(argv("tsv", args)).unwrap();
         validate_cli(&cli).unwrap_or_else(|e| panic!("{args}: {e}"));
     }
-    for args in std::iter::once(&"show -b 42").chain(MUTATIONS.iter()) {
+    let cli = Cli::try_parse_from(argv("tsv", "show -b 42")).unwrap();
+    let error = validate_cli(&cli).expect_err("show -b 42");
+    assert_eq!(error.exit_code(), 2);
+    assert!(error.to_string().contains("--format tsv"));
+    #[cfg(feature = "authentication")]
+    for args in MUTATIONS {
         let cli = Cli::try_parse_from(argv("tsv", args)).unwrap();
         let error = validate_cli(&cli).expect_err(args);
         assert_eq!(error.exit_code(), 2, "{args}");
@@ -286,6 +297,7 @@ fn tsv_is_only_available_for_list_reads() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn quiet_is_accepted_for_bug_mutations_only() {
     for args in MUTATIONS {
@@ -807,6 +819,7 @@ async fn remote_bug_trackers_json_through_dispatch() {
 // ---------------------------------------------------------------------------
 
 /// Mock a PATCH of `task` that returns the task with `status`.
+#[cfg(feature = "authentication")]
 async fn patch_task(
     server: &mut mockito::Server,
     base: &str,
@@ -825,6 +838,7 @@ async fn patch_task(
         .await
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn set_status_prints_updated_tasks_and_quiet_self_links() {
     let mut server = isolated_mock_server().await;
@@ -869,6 +883,7 @@ async fn set_status_prints_updated_tasks_and_quiet_self_links() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn set_status_partial_failure_prints_both_and_exits_partial() {
     let mut server = isolated_mock_server().await;
@@ -946,6 +961,7 @@ async fn set_status_partial_failure_prints_both_and_exits_partial() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn set_importance_total_failure_keeps_the_original_error() {
     let mut server = isolated_mock_server().await;
@@ -991,6 +1007,7 @@ async fn set_importance_total_failure_keeps_the_original_error() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn add_comment_prints_the_created_message_and_quiet_self_link() {
     let mut server = isolated_mock_server().await;
@@ -1026,6 +1043,7 @@ async fn add_comment_prints_the_created_message_and_quiet_self_link() {
     read_back.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn add_comment_without_location_is_partial() {
     let mut server = isolated_mock_server().await;
@@ -1043,6 +1061,7 @@ async fn add_comment_without_location_is_partial() {
     assert_eq!(error.exit_code(), 7, "{error}");
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn add_comment_message_file_posts_the_file_text_verbatim() {
     let mut server = isolated_mock_server().await;
@@ -1090,6 +1109,7 @@ async fn add_comment_message_file_posts_the_file_text_verbatim() {
     read_back.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn edit_comment_updates_in_place_and_prints_the_message() {
     let mut server = isolated_mock_server().await;
@@ -1148,6 +1168,7 @@ async fn edit_comment_updates_in_place_and_prints_the_message() {
     read_back.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn edit_comment_deleted_comment_is_refused() {
     let mut server = isolated_mock_server().await;
@@ -1181,6 +1202,7 @@ async fn edit_comment_deleted_comment_is_refused() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn add_comment_allows_empty_message_with_attachment() {
     let mut server = isolated_mock_server().await;
@@ -1231,6 +1253,7 @@ async fn add_comment_allows_empty_message_with_attachment() {
     read_back.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn tag_prints_the_updated_bug_entry() {
     let mut server = isolated_mock_server().await;
@@ -1261,6 +1284,7 @@ async fn tag_prints_the_updated_bug_entry() {
     patch.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn mark_duplicate_patches_the_link_and_prints_the_updated_bug() {
     let mut server = isolated_mock_server().await;
@@ -1320,6 +1344,7 @@ async fn mark_duplicate_patches_the_link_and_prints_the_updated_bug() {
     patch.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn unmark_duplicate_patches_null_and_prints_the_updated_bug() {
     let mut server = isolated_mock_server().await;
@@ -1359,6 +1384,7 @@ async fn unmark_duplicate_patches_null_and_prints_the_updated_bug() {
     patch.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn mark_duplicate_of_itself_is_a_usage_error() {
     let argv = argv("json", "mark-duplicate -b 42 --duplicate-of 42");
@@ -1368,6 +1394,7 @@ fn mark_duplicate_of_itself_is_a_usage_error() {
     assert!(error.to_string().contains("duplicate of itself"), "{error}");
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn mark_duplicate_reports_canonicalized_master_and_partial_when_link_missing() {
     let mut server = isolated_mock_server().await;
@@ -1441,6 +1468,7 @@ async fn mark_duplicate_reports_canonicalized_master_and_partial_when_link_missi
     patch_missing.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn mark_and_unmark_duplicate_error_classification() {
     let cases: [(&[&str], u16, &str, ErrorKind, i32); 9] = [
@@ -1573,6 +1601,7 @@ async fn mark_and_unmark_duplicate_error_classification() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn mark_and_unmark_duplicate_reject_public_flag() {
     for args in [
@@ -1620,6 +1649,7 @@ fn bug_id_from_api_link_requires_valid_bugs_path() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn unsubscribe_has_no_entry_so_quiet_prints_nothing() {
     let mut server = isolated_mock_server().await;
@@ -1653,6 +1683,7 @@ async fn unsubscribe_has_no_entry_so_quiet_prints_nothing() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn add_task_partial_series_failure_reports_created_tasks() {
     let mut server = isolated_mock_server().await;
@@ -1712,6 +1743,7 @@ async fn add_task_partial_series_failure_reports_created_tasks() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn delete_task_partial_failure_lists_deleted_links() {
     let mut server = isolated_mock_server().await;
@@ -1757,6 +1789,7 @@ async fn delete_task_partial_failure_lists_deleted_links() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn create_with_failed_attachment_is_partial_and_keeps_the_bug() {
     let mut server = isolated_mock_server().await;
@@ -1805,6 +1838,7 @@ async fn create_with_failed_attachment_is_partial_and_keeps_the_bug() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn total_failure_of_several_steps_lists_every_failure() {
     let failures = vec![
@@ -1858,6 +1892,7 @@ fn total_failure_of_several_steps_lists_every_failure() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn quiet_links_are_terminal_safe() {
     let outcome = BugOutcome::mutation(
