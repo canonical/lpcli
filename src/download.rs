@@ -9,7 +9,6 @@
 //! screen readers and non-terminal streams ([`ProgressMode::Plain`]), or be
 //! disabled ([`ProgressMode::None`]).
 
-use std::cell::RefCell;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -115,17 +114,19 @@ impl<F: FnMut(u64, Option<u64>)> MilestoneProgress<F> {
     /// The callback accepts the cumulative byte count and optional total from
     /// [`LaunchpadClient::download_to_file_with_progress`] or
     /// [`LaunchpadClient::download_public_to_file_with_progress`].
-    pub fn callback(&mut self) -> impl Fn(u64, Option<u64>) + '_ {
-        // The authenticated client method accepts `Fn`; this adapter owns the
-        // exclusive borrow of the state and can still call an `FnMut` reporter.
-        let progress = RefCell::new(self);
+    ///
+    /// Starting a new callback resets any progress recorded by an earlier
+    /// unfinished attempt, so the same [`MilestoneProgress`] can be reused
+    /// safely when retrying a failed download.
+    pub fn callback(&mut self) -> impl FnMut(u64, Option<u64>) + '_ {
+        self.last_reported = None;
+        self.total_size = None;
         move |downloaded, total_size| {
-            let mut progress = progress.borrow_mut();
-            progress.total_size = total_size;
-            let interval = progress.interval.get();
-            if downloaded / interval > progress.last_reported.unwrap_or(0) / interval {
-                progress.last_reported = Some(downloaded);
-                (progress.report)(downloaded, total_size);
+            self.total_size = total_size;
+            let interval = self.interval.get();
+            if downloaded / interval > self.last_reported.unwrap_or(0) / interval {
+                self.last_reported = Some(downloaded);
+                (self.report)(downloaded, total_size);
             }
         }
     }
@@ -692,7 +693,7 @@ mod tests {
             reports.push((bytes, total));
         });
         {
-            let update = progress.callback();
+            let mut update = progress.callback();
             for bytes in [1, 8, 11, 14, 39, 41, 41, 44] {
                 update(bytes, Some(44));
             }
@@ -717,13 +718,78 @@ mod tests {
             reports.push((bytes, total));
         });
         {
-            let update = progress.callback();
+            let mut update = progress.callback();
             update(u64::MAX - 1, None);
             update(u64::MAX, None);
         }
         progress.finish(u64::MAX);
 
         assert_eq!(reports, [(u64::MAX, None)]);
+    }
+
+    #[test]
+    fn milestone_progress_resets_state_when_reused_after_failed_attempt() {
+        // Retry with smaller transfer: milestones below the failed attempt's
+        // progress must still be reported instead of being suppressed.
+        let mut reports = Vec::new();
+        let mut progress = MilestoneProgress::new(NonZeroU64::new(10).unwrap(), |bytes, total| {
+            reports.push((bytes, total));
+        });
+        {
+            let mut failed_attempt = progress.callback();
+            failed_attempt(25, Some(100));
+        }
+        {
+            let mut retry_attempt = progress.callback();
+            retry_attempt(12, Some(15));
+            retry_attempt(15, Some(15));
+        }
+        progress.finish(15);
+
+        assert_eq!(reports, [(25, Some(100)), (12, Some(15)), (15, Some(15))]);
+
+        // Retry resulting in an empty download: stale total_size from the
+        // failed attempt must not leak into finish(0).
+        let mut empty_reports = Vec::new();
+        let mut empty_progress =
+            MilestoneProgress::new(NonZeroU64::new(10).unwrap(), |bytes, total| {
+                empty_reports.push((bytes, total));
+            });
+        {
+            let mut failed_attempt = empty_progress.callback();
+            failed_attempt(15, Some(100));
+        }
+        {
+            let _empty_retry = empty_progress.callback();
+        }
+        empty_progress.finish(0);
+
+        assert_eq!(empty_reports, [(15, Some(100)), (0, None)]);
+    }
+
+    #[test]
+    fn milestone_progress_exact_multiple_and_empty_and_send_sync() {
+        fn assert_send_sync<T: Send + Sync>(_: &T) {}
+
+        let mut reports = Vec::new();
+        let mut progress = MilestoneProgress::new(NonZeroU64::new(10).unwrap(), |bytes, total| {
+            reports.push((bytes, total));
+        });
+        {
+            let mut update = progress.callback();
+            assert_send_sync(&update);
+            update(10, Some(20));
+            update(20, Some(20));
+        }
+        progress.finish(20);
+        assert_eq!(reports, [(10, Some(20)), (20, Some(20))]);
+
+        let mut empty = Vec::new();
+        let progress = MilestoneProgress::new(NonZeroU64::new(10).unwrap(), |bytes, total| {
+            empty.push((bytes, total));
+        });
+        progress.finish(0);
+        assert_eq!(empty, [(0, None)]);
     }
 
     #[test]

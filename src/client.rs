@@ -1232,7 +1232,7 @@ impl LaunchpadClient {
         on_progress: F,
     ) -> Result<u64>
     where
-        F: Fn(u64, Option<u64>),
+        F: FnMut(u64, Option<u64>),
     {
         let download_client = reqwest::Client::builder()
             .user_agent(concat!("lpcli/", env!("CARGO_PKG_VERSION")))

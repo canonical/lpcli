@@ -10,6 +10,17 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
 
 ## [Unreleased]
 
+### Added
+
+- `download::MilestoneProgress` to adapt per-chunk download callbacks for
+  `LaunchpadClient::download_to_file_with_progress` and
+  `LaunchpadClient::download_public_to_file_with_progress` into fixed
+  byte-interval progress reports, with final completion reporting via
+  `MilestoneProgress::finish`.
+- `LaunchpadClient::download_to_file_with_progress` now accepts `FnMut`
+  callbacks (backwards-compatible with `Fn`), matching
+  `download_public_to_file_with_progress`.
+
 ## [0.6.0] - 2026-12-03
 
 ### Added
