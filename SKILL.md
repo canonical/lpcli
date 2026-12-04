@@ -49,7 +49,9 @@ lpcli --format json --fields title bug search --target ubuntu --package rustc-1.
 
 ## Prerequisites
 
-- `lpcli` must be on `$PATH` (install via `cargo install --path .` from the
+- `lpcli` must be on `$PATH` (install via `cargo install --locked lpcli`, or
+  `cargo install --locked --no-default-features lpcli` for an anonymous
+  public-read-only build, or from the
   [lpcli repo](https://github.com/canonical/lpcli)).
 - The user must run `lpcli login` first, in their own terminal: it waits for
   them to authorize lpcli in a browser and press Enter, so it fails (exit
@@ -121,7 +123,7 @@ Check the exit code instead of parsing messages:
 | 0 | Success | |
 | 1 | General error | Read the message |
 | 2 | Usage or validation error | Fix the command; check `--help` |
-| 3 | Not authenticated | Ask the user to run `lpcli login`, or use `--public` for public data |
+| 3 | Not authenticated | Ask the user to run `lpcli login`, or use `--public` for public data (in builds without `authentication`, the resource is private) |
 | 4 | Not found | Check the name, ID, or series |
 | 5 | Permission denied | The account lacks the required Launchpad permission |
 | 6 | Network failure, timeout, or rate limiting | Retry later |
@@ -292,6 +294,9 @@ unwritable values are rejected locally as usage errors (exit code 2).
 | Ping a webhook | `lpcli webhook ping --webhook-url "<URL>"` |
 | List deliveries | `lpcli webhook deliveries --webhook-url "<URL>"` |
 | Delete a webhook | `lpcli webhook delete --webhook-url "<URL>"` |
+
+`webhook list` and `webhook deliveries` authenticate by default when built with
+the `authentication` feature and also accept `--public` for anonymous reads.
 
 ### Translations
 
@@ -606,7 +611,8 @@ lpcli person ppas --name my-username
 2. **Log in first** — ask the user to run `lpcli login` in their terminal;
    many commands (bug searches, package lookups, etc.) require
    authentication. `lpcli --format json status` shows whether they are
-   logged in.
+   logged in. If `lpcli login` is unavailable, the binary was built without
+   the `authentication` feature and only public reads are supported.
 3. **Use `--help`** — every subcommand supports `--help` for full option details
    (e.g. `lpcli bug search --help`).
 4. **Use `--format json`** — it works with every command except `skills`.
@@ -622,8 +628,10 @@ lpcli person ppas --name my-username
    (`~/.launchpadlib`) and any new authorization needs an interactive browser
    session, which fails in agent runs. Report the gap instead.
 8. **Check the binary version** — run `lpcli --version`. If a command described
-   here is missing, the installed binary predates this documentation: report the
-   version mismatch and ask the user to upgrade or reinstall `lpcli`.
+   here is missing, either the installed binary predates this documentation or
+   (for authentication and mutation commands) it was built without the
+   `authentication` feature: report the mismatch and ask the user to upgrade or
+   reinstall `lpcli`.
 9. **Source package names in Launchpad** may differ from upstream project names
    (e.g. `rustc-1.97` not `rust`). Use the exact source package name the user
    provides.

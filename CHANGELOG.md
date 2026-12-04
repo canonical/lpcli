@@ -10,6 +10,8 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-04
+
 ### Added
 
 - Default-on `authentication` Cargo feature, plus unconditional
@@ -37,6 +39,8 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
 - Windows builds of the `lpcli` binary now reserve a 4 MiB stack via `build.rs`
   (`/STACK:4194304` on MSVC, `-Wl,--stack,4194304` on GNU), preventing
   `STATUS_STACK_OVERFLOW` during Clap CLI construction in Windows debug builds.
+- Made `Retry-After` boundary tests and CLI download snapshot path redaction
+  portable across Linux, macOS, and Windows.
 
 ## [0.6.0] - 2026-12-03
 
@@ -462,7 +466,8 @@ The JSON output contract is documented in
 
 First tagged release.
 
-[Unreleased]: https://github.com/canonical/lpcli/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/canonical/lpcli/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/canonical/lpcli/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/canonical/lpcli/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/canonical/lpcli/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/canonical/lpcli/compare/v0.5.0...v0.5.1

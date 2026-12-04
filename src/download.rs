@@ -7,7 +7,9 @@
 //! (defaulting to the current working directory). Progress reporting on stderr
 //! can use animated bars ([`ProgressMode::Rich`]), non-redrawing lines for
 //! screen readers and non-terminal streams ([`ProgressMode::Plain`]), or be
-//! disabled ([`ProgressMode::None`]).
+//! disabled ([`ProgressMode::None`]). Library callers using the low-level
+//! client download callbacks can wrap them with [`MilestoneProgress`] to
+//! receive reports at fixed byte intervals.
 
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
