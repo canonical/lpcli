@@ -42,7 +42,7 @@ access-token coordination are currently implemented on Linux.
 ## Coding Standards
 
 - Follow the idiomatic Rust practices in `rust-instructions.md`.
-- The minimum supported Rust version is 1.97, as declared in `Cargo.toml`.
+- The minimum supported Rust version is 1.97.1, as declared in `Cargo.toml`.
 - Keep changes focused and preserve the library/CLI separation described above.
 - Prefer mature safe OS wrappers over custom FFI. For example, use the `nix` user
   lookup to obtain an owned passwd home-directory path. Document the safety
@@ -54,7 +54,10 @@ access-token coordination are currently implemented on Linux.
 
 - Preserve explicit public-read boundaries: `--public` reads use an anonymous
   client, without loading credentials, prompting for a security key, or retrying
-  with authentication.
+  with authentication. Disabling the default `authentication` Cargo feature
+  (`--no-default-features`) omits OAuth, keyring, and hardware-token
+  dependencies and compiles out mutation APIs while still building an
+  anonymous-only `lpcli` CLI and public-read library (`LaunchpadClient::anonymous()`).
 - Preserve hardware-grant precedence and propagate hardware-authentication errors
   rather than automatically downgrading to classic credentials.
 - Keep credentials, grant secrets, PINs, and assertions out of debug output and logs.
@@ -124,7 +127,7 @@ changes with `cargo insta review` (or `INSTA_UPDATE=always cargo test` and
 credentials. JSON output must come from Launchpad's raw JSON (`client::Raw`);
 see `plans/decision_0001_preserve_launchpad_json.md`.
 
-Run the CI-equivalent checks, plus doctests:
+Run the CI-equivalent checks, plus doctests, in both feature configurations:
 
 ```sh
 cargo fmt -- --check
@@ -133,6 +136,11 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --all-features
 cargo build --locked --all-targets --all-features
 cargo test --locked --all-targets --all-features
 cargo test --locked --doc
+cargo clippy --locked --no-default-features --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --no-default-features
+cargo build --locked --no-default-features --all-targets
+cargo test --locked --no-default-features --all-targets
+cargo test --locked --no-default-features --doc
 ```
 
 CI also checks tracked filenames for ASCII-only names, audits dependencies

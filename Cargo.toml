@@ -1,38 +1,40 @@
 [package]
 name = "lpcli"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2024"
 description = "A command-line client for Launchpad.net"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/canonical/lpcli"
 keywords = ["launchpad", "ubuntu", "cli", "packaging"]
 categories = ["command-line-utilities"]
-rust-version = "1.97"
+rust-version = "1.97.1"
 
 [[bin]]
 name = "lpcli"
 path = "src/bin/lpcli.rs"
-required-features = ["auth"]
 
 [lib]
 name = "lpcli"
 path = "src/lib.rs"
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
-default = ["auth"]
-auth = [
+default = ["authentication"]
+authentication = [
     "dep:aes",
     "dep:apple-native-keyring-store",
     "dep:base64",
     "dep:cbc",
     "dep:ciborium",
     "dep:dbus-secret-service-keyring-store",
-    "dep:dirs",
     "dep:hex",
     "dep:hkdf",
     "dep:hmac",
     "dep:keyring-core",
-    "dep:libc",
+    "dep:mime_guess",
     "dep:nix",
     "dep:p256",
     "dep:rand",
@@ -40,6 +42,9 @@ auth = [
     "dep:sha2",
     "dep:windows-native-keyring-store",
     "dep:zeroize",
+    "reqwest/cookies",
+    "reqwest/form",
+    "reqwest/multipart",
 ]
 
 [dependencies]
@@ -47,7 +52,7 @@ auth = [
 tokio = { version = "1", features = ["full"] }
 
 # HTTP client
-reqwest = { version = "0.13", features = ["json", "cookies", "form", "stream", "multipart"] }
+reqwest = { version = "0.13", features = ["json", "stream"] }
 
 # Async stream utilities
 futures-util = "0.3"
@@ -58,7 +63,6 @@ serde_json = "1"
 
 # Error handling
 thiserror = "2"
-anyhow = "1"
 
 # OAuth nonce generation
 rand = { version = "0.10", optional = true }
@@ -88,7 +92,7 @@ rpassword = { version = "7", optional = true }
 clap = { version = "4", features = ["derive"] }
 
 # Configuration / credential storage
-dirs = { version = "7", optional = true }
+dirs = "7"
 toml = "1.0"
 
 # URL handling
@@ -104,7 +108,7 @@ httpdate = "1"
 ubuntu-info-rust = "0.3"
 
 # MIME type detection for file uploads
-mime_guess = "2"
+mime_guess = { version = "2", optional = true }
 
 # Pretty terminal output
 # Explicit ANSI styles for the output layer (already used by clap)
@@ -118,8 +122,8 @@ unit-prefix = "0.5.2"
 # backend, whose zbus 5 dependency pulls in the unmaintained `zvariant`,
 # `zbus_names`, and `zvariant_derive` crates (RUSTSEC-2026-0370/0371/0372).
 dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust", "vendored"], optional = true }
-# Non-blocking hidraw access for USB FIDO2 security keys
-libc = { version = "0.2", optional = true }
+# Non-blocking hidraw access for USB FIDO2 security keys and terminal sizing
+libc = "0.2"
 # Safe getpwuid_r wrapper for environment-independent cache coordination paths
 nix = { version = "0.32", default-features = false, features = ["user"], optional = true }
 
@@ -134,6 +138,10 @@ windows-native-keyring-store = { version = "1", optional = true }
 tokio = { version = "1", features = ["test-util"] }
 tokio-test = "0.4"
 mockito = "1"
+# HTTP mock server for tests that replay recorded Launchpad responses from
+# tests/fixtures/.  Its `record` feature is left off: it pulls in serde_yaml
+# and the unmaintained unsafe-libyaml (RUSTSEC-2024-0449).
+httpmock = { version = "0.9.0", default-features = false }
 dirs = "7"
 tempfile = "3"
 # Parse documented shell examples without executing them
@@ -141,3 +149,18 @@ shlex = "2.0.1"
 # Snapshot tests for the output modes (snapshots live next to their tests)
 insta = { version = "1.49.0", features = ["json", "redactions"] }
 
+[[test]]
+name = "bug_description"
+required-features = ["authentication"]
+
+[[test]]
+name = "bug_tags"
+required-features = ["authentication"]
+
+[[test]]
+name = "created_location_flows"
+required-features = ["authentication"]
+
+[[test]]
+name = "raw_mutation_domains"
+required-features = ["authentication"]

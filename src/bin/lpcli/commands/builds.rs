@@ -1,6 +1,7 @@
 //! Build listing, inspection, log download, and retry handlers.
 
 use std::collections::{HashMap, HashSet};
+#[cfg(feature = "authentication")]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -71,6 +72,7 @@ pub(crate) struct BuildLogsRequest {
 }
 
 /// Request for `lpcli package build retry`.
+#[cfg(feature = "authentication")]
 #[derive(Debug, Clone)]
 pub(crate) struct BuildRetryRequest {
     pub(crate) target: BuildTarget,
@@ -90,6 +92,8 @@ pub(crate) async fn handle_build(
     no_input: bool,
     cmd: BuildCommand,
 ) -> lpcli::error::Result<()> {
+    #[cfg(not(feature = "authentication"))]
+    let _ = (quiet, no_input);
     match cmd {
         BuildCommand::Show {
             build_id,
@@ -148,6 +152,7 @@ pub(crate) async fn handle_build(
             };
             handle_build_logs(client, output, &request).await
         }
+        #[cfg(feature = "authentication")]
         BuildCommand::Retry {
             build_id,
             build_url,
@@ -665,6 +670,7 @@ fn binaries_word(published: bool) -> String {
 // ---------------------------------------------------------------------------
 
 pub(crate) struct ResolvedBuilds {
+    #[cfg_attr(not(feature = "authentication"), allow(dead_code))]
     pub(crate) is_single: bool,
     pub(crate) archive_label: String,
     pub(crate) series: Option<String>,
@@ -1419,6 +1425,7 @@ pub(crate) fn build_logs_result(executed: &BuildLogsExecution) -> lpcli::error::
 // `package build retry`
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 #[derive(Debug, Clone)]
 pub(crate) struct RetryCandidate {
     pub(crate) build: SourceBuild,
@@ -1427,6 +1434,7 @@ pub(crate) struct RetryCandidate {
     pub(crate) series: Option<String>,
 }
 
+#[cfg(feature = "authentication")]
 #[derive(Debug, Clone)]
 struct SkippedRetry {
     self_link: Option<String>,
@@ -1439,6 +1447,7 @@ struct SkippedRetry {
     reason: String,
 }
 
+#[cfg(feature = "authentication")]
 #[derive(Debug)]
 struct RetryFailure {
     operation: &'static str,
@@ -1447,6 +1456,7 @@ struct RetryFailure {
     error: LpError,
 }
 
+#[cfg(feature = "authentication")]
 impl RetryFailure {
     fn to_json(&self) -> Value {
         serde_json::json!({
@@ -1462,6 +1472,7 @@ impl RetryFailure {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[derive(Debug, Clone)]
 struct SavedLogRecord {
     build_self_link: String,
@@ -1472,6 +1483,7 @@ struct SavedLogRecord {
     size: Option<u64>,
 }
 
+#[cfg(feature = "authentication")]
 impl SavedLogRecord {
     fn to_json(&self) -> Value {
         serde_json::json!({
@@ -1486,6 +1498,7 @@ impl SavedLogRecord {
 }
 
 /// Outcome of executing `package build retry`.
+#[cfg(feature = "authentication")]
 #[derive(Debug)]
 pub(crate) struct BuildRetryOutcome {
     pub(crate) report: Report,
@@ -1493,6 +1506,7 @@ pub(crate) struct BuildRetryOutcome {
     pub(crate) result: lpcli::error::Result<()>,
 }
 
+#[cfg(feature = "authentication")]
 pub(crate) async fn handle_build_retry(
     client: &LaunchpadClient,
     output: &Output,
@@ -1514,8 +1528,10 @@ pub(crate) async fn handle_build_retry(
     outcome.result
 }
 
+#[cfg(feature = "authentication")]
 const MAX_CONFIRM_LINE_BYTES: usize = 64;
 
+#[cfg(feature = "authentication")]
 pub(crate) fn read_confirmation_from<R: std::io::BufRead>(
     reader: &mut R,
 ) -> lpcli::error::Result<bool> {
@@ -1532,6 +1548,7 @@ pub(crate) fn read_confirmation_from<R: std::io::BufRead>(
     Ok(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"))
 }
 
+#[cfg(feature = "authentication")]
 fn confirm_bulk_retry(
     output: &Output,
     candidates: &[RetryCandidate],
@@ -1563,6 +1580,7 @@ fn confirm_bulk_retry(
     read_confirmation_from(&mut std::io::stdin().lock())
 }
 
+#[cfg(feature = "authentication")]
 pub(crate) async fn execute_build_retry<F>(
     client: &LaunchpadClient,
     no_input: bool,
@@ -1817,6 +1835,7 @@ where
     })
 }
 
+#[cfg(feature = "authentication")]
 fn collect_planned_log_saves(
     candidates: &[RetryCandidate],
     save_dir: &Path,
@@ -1862,6 +1881,7 @@ fn collect_planned_log_saves(
     planned
 }
 
+#[cfg(feature = "authentication")]
 async fn save_build_logs_before_retry(
     client: &LaunchpadClient,
     candidate: &RetryCandidate,
@@ -1909,6 +1929,7 @@ async fn save_build_logs_before_retry(
 /// Choose a collision-free backup path under `dir` without overwriting any
 /// existing file or symlink on disk or any filename already claimed in the
 /// current run.
+#[cfg(feature = "authentication")]
 pub(crate) fn unique_backup_path(
     dir: &Path,
     build_id: Option<&str>,
@@ -1941,6 +1962,7 @@ pub(crate) fn unique_backup_path(
     dir.join(next)
 }
 
+#[cfg(feature = "authentication")]
 #[allow(clippy::too_many_arguments)]
 fn build_retry_report(
     archive_label: &str,

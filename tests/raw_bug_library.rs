@@ -5,16 +5,16 @@
 //! collection shape for lists, and report mutations that Launchpad already
 //! applied but that could not be confirmed as `LpError::Partial`.
 
-use lpcli::bugs::{
-    self, AddAttachmentParams, BugImportance, BugTaskStatus, EnsureBugTrackerParams,
-};
+use lpcli::bugs;
+#[cfg(feature = "authentication")]
+use lpcli::bugs::{AddAttachmentParams, BugImportance, BugTaskStatus, EnsureBugTrackerParams};
 use lpcli::client::LaunchpadClient;
 use lpcli::error::LpError;
 use mockito::{Matcher, Mock, Server, ServerGuard};
 use serde_json::{Value, json};
 
 fn client(server: &ServerGuard) -> LaunchpadClient {
-    LaunchpadClient::new(None).with_base_url(server.url())
+    LaunchpadClient::anonymous().with_base_url(server.url())
 }
 
 async fn mock_json(server: &mut ServerGuard, method: &str, path: &str, body: &Value) -> Mock {
@@ -28,6 +28,7 @@ async fn mock_json(server: &mut ServerGuard, method: &str, path: &str, body: &Va
         .await
 }
 
+#[cfg(feature = "authentication")]
 async fn mock_created(server: &mut ServerGuard, path: &str, location: &str) -> Mock {
     server
         .mock("POST", path)
@@ -38,6 +39,7 @@ async fn mock_created(server: &mut ServerGuard, path: &str, location: &str) -> M
         .await
 }
 
+#[cfg(feature = "authentication")]
 async fn mock_never(server: &mut ServerGuard, method: &str, path: &str) -> Mock {
     server
         .mock(method, path)
@@ -53,6 +55,7 @@ async fn assert_all(mocks: &[Mock]) {
     }
 }
 
+#[cfg(feature = "authentication")]
 fn assert_partial(result: Result<impl std::fmt::Debug, LpError>, fragments: &[&str]) {
     match result {
         Err(LpError::Partial(message)) => {
@@ -366,6 +369,7 @@ async fn tracker_search_zero_limit_is_a_usage_error() {
 // Created entries: follow Location, read back exactly, Partial on failure
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn create_bug_raw_reads_back_the_created_entry() {
     let mut server = Server::new_async().await;
@@ -393,6 +397,7 @@ async fn create_bug_raw_reads_back_the_created_entry() {
     assert_all(&[post, get]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn create_bug_raw_read_back_failure_is_partial() {
     let mut server = Server::new_async().await;
@@ -421,6 +426,7 @@ async fn create_bug_raw_read_back_failure_is_partial() {
     assert_all(&[post, get]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn create_bug_raw_missing_or_foreign_location_is_partial_and_not_fetched() {
     let mut server = Server::new_async().await;
@@ -446,6 +452,7 @@ async fn create_bug_raw_missing_or_foreign_location_is_partial_and_not_fetched()
     assert_all(&[post, foreign_get]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn create_bug_raw_rejected_post_is_not_partial() {
     let mut server = Server::new_async().await;
@@ -464,6 +471,7 @@ async fn create_bug_raw_rejected_post_is_not_partial() {
     post.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn add_bug_task_raw_reads_back_and_reports_partial() {
     let mut server = Server::new_async().await;
@@ -506,6 +514,7 @@ async fn add_bug_task_raw_reads_back_and_reports_partial() {
     assert_all(&[post, get]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn add_bug_comment_raw_follows_location() {
     let mut server = Server::new_async().await;
@@ -542,6 +551,7 @@ async fn add_bug_comment_raw_follows_location() {
     assert_all(&[post, get]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn add_bug_comment_raw_without_location_is_partial() {
     let mut server = Server::new_async().await;
@@ -556,6 +566,335 @@ async fn add_bug_comment_raw_without_location_is_partial() {
     post.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
+#[tokio::test]
+async fn edit_bug_comment_raw_resolves_position_and_reads_back() {
+    let mut server = Server::new_async().await;
+    let base = server.url();
+    let comment_url = format!("{base}/bugs/42/comments/2");
+    // No `index` members (production shape), and a deleted comment before the
+    // target: positions stay stable, so #2 is the third entry.
+    let comments = json!({"entries": [
+        {"self_link": format!("{base}/bugs/42/comments/0")},
+        {"self_link": format!("{base}/bugs/42/comments/1"),
+         "date_deleted": "2026-01-04T00:00:00+00:00"},
+        {"self_link": comment_url}
+    ]});
+    let updated = json!({
+        "self_link": comment_url,
+        "content": "It's fixed: cannot reproduce.",
+        "date_created": "2026-01-02T03:04:05.5+00:00",
+        "date_deleted": null,
+        "owner_link": format!("{base}/~me"),
+    });
+    let list = mock_json(&mut server, "GET", "/bugs/42/messages", &comments).await;
+    let edit = server
+        .mock("POST", "/bugs/42/comments/2")
+        .match_body(Matcher::AllOf(vec![
+            Matcher::UrlEncoded("ws.op".into(), "editContent".into()),
+            Matcher::UrlEncoded("new_content".into(), "It's fixed: cannot reproduce.".into()),
+        ]))
+        .with_status(200)
+        .expect(1)
+        .create_async()
+        .await;
+    let read_back = mock_json(&mut server, "GET", "/bugs/42/comments/2", &updated).await;
+
+    let raw = bugs::edit_bug_comment_raw(&client(&server), 42, 2, "It's fixed: cannot reproduce.")
+        .await
+        .unwrap();
+
+    assert_eq!(raw.raw, updated);
+    assert_eq!(
+        raw.value.content.as_deref(),
+        Some("It's fixed: cannot reproduce.")
+    );
+    assert_eq!(raw.value.index, None);
+    assert_all(&[list, edit, read_back]).await;
+}
+
+#[cfg(feature = "authentication")]
+#[tokio::test]
+async fn edit_bug_comment_raw_prefers_launchpad_index() {
+    let mut server = Server::new_async().await;
+    let base = server.url();
+    let comment_url = format!("{base}/bugs/42/comments/7");
+    let comments = json!({"entries": [
+        {"self_link": format!("{base}/bugs/42/comments/0"), "index": 0},
+        {"self_link": comment_url, "index": 7}
+    ]});
+    let updated = json!({"self_link": comment_url, "content": "fixed", "index": 7});
+    let list = mock_json(&mut server, "GET", "/bugs/42/messages", &comments).await;
+    let edit = server
+        .mock("POST", "/bugs/42/comments/7")
+        .match_body(Matcher::AllOf(vec![
+            Matcher::UrlEncoded("ws.op".into(), "editContent".into()),
+            Matcher::UrlEncoded("new_content".into(), "fixed".into()),
+        ]))
+        .with_status(200)
+        .expect(1)
+        .create_async()
+        .await;
+    let read_back = mock_json(&mut server, "GET", "/bugs/42/comments/7", &updated).await;
+
+    let raw = bugs::edit_bug_comment_raw(&client(&server), 42, 7, "fixed")
+        .await
+        .unwrap();
+
+    assert_eq!(raw.value.index, Some(7));
+    assert_all(&[list, edit, read_back]).await;
+}
+
+#[cfg(feature = "authentication")]
+#[tokio::test]
+async fn edit_bug_comment_raw_rejects_cross_origin_self_link() {
+    let mut server = Server::new_async().await;
+    let comments = json!({"entries": [{
+        "self_link": "https://example.invalid/bugs/42/comments/0"
+    }]});
+    let list = mock_json(&mut server, "GET", "/bugs/42/messages", &comments).await;
+    let never = mock_never(&mut server, "POST", "/bugs/42/comments/0").await;
+
+    let result = bugs::edit_bug_comment_raw(&client(&server), 42, 0, "fixed").await;
+
+    match result {
+        Err(LpError::Other(message)) => {
+            assert!(
+                message.contains("not on the configured Launchpad API origin"),
+                "{message}"
+            );
+        }
+        other => panic!("expected LpError::Other, got {other:?}"),
+    }
+    list.assert_async().await;
+    never.assert_async().await;
+}
+
+#[cfg(feature = "authentication")]
+#[tokio::test]
+async fn edit_bug_comment_raw_maps_403_to_unauthorized() {
+    let mut server = Server::new_async().await;
+    let base = server.url();
+    let comments = json!({"entries": [
+        {"self_link": format!("{base}/bugs/42/comments/0")},
+        {"self_link": format!("{base}/bugs/42/comments/1")}
+    ]});
+    let list = mock_json(&mut server, "GET", "/bugs/42/messages", &comments).await;
+    let edit = server
+        .mock("POST", "/bugs/42/comments/1")
+        .with_status(403)
+        .with_body("Only the author may edit this message.")
+        .expect(1)
+        .create_async()
+        .await;
+
+    let result = bugs::edit_bug_comment_raw(&client(&server), 42, 1, "fixed").await;
+
+    match result {
+        Err(LpError::Unauthorized(message)) => {
+            assert!(
+                message.contains("edited by its original author"),
+                "{message}"
+            );
+            assert!(message.contains("Only the author may edit"), "{message}");
+        }
+        other => panic!("expected LpError::Unauthorized, got {other:?}"),
+    }
+    assert_all(&[list, edit]).await;
+}
+
+#[cfg(feature = "authentication")]
+#[tokio::test]
+async fn edit_bug_comment_raw_reports_partial_when_read_back_fails() {
+    let mut server = Server::new_async().await;
+    let base = server.url();
+    let comment_url = format!("{base}/bugs/42/comments/1");
+    let comments = json!({"entries": [
+        {"self_link": format!("{base}/bugs/42/comments/0")},
+        {"self_link": comment_url}
+    ]});
+    let list = mock_json(&mut server, "GET", "/bugs/42/messages", &comments).await;
+    let edit = server
+        .mock("POST", "/bugs/42/comments/1")
+        .with_status(200)
+        .expect(1)
+        .create_async()
+        .await;
+    let read_back = server
+        .mock("GET", "/bugs/42/comments/1")
+        .with_body("{not json")
+        .expect(1)
+        .create_async()
+        .await;
+
+    let result = bugs::edit_bug_comment_raw(&client(&server), 42, 1, "fixed").await;
+
+    assert_partial(
+        result,
+        &[
+            "Editing comment #1 on bug #42 succeeded",
+            "new text was applied",
+            "lpcli bug comments -b 42",
+        ],
+    );
+    assert_all(&[list, edit, read_back]).await;
+}
+
+#[cfg(feature = "authentication")]
+#[tokio::test]
+async fn edit_bug_comment_raw_refuses_deleted_or_unknown_comments() {
+    let mut server = Server::new_async().await;
+    let base = server.url();
+    let comments = json!({"entries": [
+        {"self_link": format!("{base}/bugs/42/comments/0")},
+        {"self_link": format!("{base}/bugs/42/comments/1"),
+         "date_deleted": "2026-01-04T00:00:00+00:00"}
+    ]});
+    let list = server
+        .mock("GET", "/bugs/42/messages")
+        .with_header("content-type", "application/json")
+        .with_body(comments.to_string())
+        .expect(2)
+        .create_async()
+        .await;
+    let never_deleted = mock_never(&mut server, "POST", "/bugs/42/comments/1").await;
+    let never_unknown = mock_never(&mut server, "POST", "/bugs/42/comments/9").await;
+
+    let deleted = bugs::edit_bug_comment_raw(&client(&server), 42, 1, "fixed").await;
+    match deleted {
+        Err(LpError::LocalNotFound(message)) => {
+            assert!(
+                message.contains("deleted and cannot be edited"),
+                "{message}"
+            );
+        }
+        other => panic!("expected LpError::LocalNotFound, got {other:?}"),
+    }
+
+    let unknown = bugs::edit_bug_comment_raw(&client(&server), 42, 9, "fixed").await;
+    match unknown {
+        Err(LpError::LocalNotFound(message)) => {
+            assert!(
+                message.contains("Comment #9 does not exist on bug #42"),
+                "{message}"
+            );
+        }
+        other => panic!("expected LpError::LocalNotFound, got {other:?}"),
+    }
+    list.assert_async().await;
+    never_deleted.assert_async().await;
+    never_unknown.assert_async().await;
+}
+
+#[cfg(feature = "authentication")]
+#[tokio::test]
+async fn edit_bug_comment_raw_rejects_empty_text_without_http_requests() {
+    let mut server = Server::new_async().await;
+    let never = mock_never(&mut server, "GET", "/bugs/42/messages").await;
+
+    for empty in ["", "   \n\t "] {
+        let err = bugs::edit_bug_comment_raw(&client(&server), 42, 1, empty)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LpError::Usage(_)), "{err:?}");
+        assert_eq!(err.exit_code(), 2, "{err}");
+    }
+    never.assert_async().await;
+}
+
+#[cfg(feature = "authentication")]
+#[tokio::test]
+async fn edit_bug_comment_raw_rejects_non_comment_or_query_smuggled_self_link() {
+    let mut server = Server::new_async().await;
+    let base = server.url();
+    for bad_link in [
+        format!("{base}/bugs/42"),
+        format!("{base}/bugs/42/comments/0?ws.op=deleteContent"),
+    ] {
+        let comments = json!({"entries": [{"self_link": bad_link}]});
+        let list = mock_json(&mut server, "GET", "/bugs/42/messages", &comments).await;
+        let never_bug = mock_never(&mut server, "POST", "/bugs/42").await;
+        let never_comment = mock_never(&mut server, "POST", "/bugs/42/comments/0").await;
+
+        let err = bugs::edit_bug_comment_raw(&client(&server), 42, 0, "fixed")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LpError::Other(_)), "{err:?}");
+        list.assert_async().await;
+        never_bug.assert_async().await;
+        never_comment.assert_async().await;
+    }
+}
+
+#[cfg(feature = "authentication")]
+#[tokio::test]
+async fn edit_bug_comment_raw_maps_permission_401_and_hints_on_comment_zero() {
+    let mut server = Server::new_async().await;
+    let base = server.url();
+    let comments = json!({"entries": [
+        {"self_link": format!("{base}/bugs/42/comments/0")},
+        {"self_link": format!("{base}/bugs/42/comments/1")}
+    ]});
+
+    // 401 with Launchpad object-permission body -> Unauthorized (exit 5), plus #0 hint.
+    let list_401 = mock_json(&mut server, "GET", "/bugs/42/messages", &comments).await;
+    let edit_401 = server
+        .mock("POST", "/bugs/42/comments/0")
+        .with_status(401)
+        .with_body("Unauthorized: launchpad.Edit permission required")
+        .expect(1)
+        .create_async()
+        .await;
+    let err_401 = bugs::edit_bug_comment_raw(&client(&server), 42, 0, "fixed")
+        .await
+        .unwrap_err();
+    assert!(matches!(err_401, LpError::Unauthorized(_)), "{err_401:?}");
+    assert_eq!(err_401.exit_code(), 5);
+    assert!(
+        err_401.to_string().contains("lpcli bug set-description"),
+        "{err_401}"
+    );
+    assert_all(&[list_401, edit_401]).await;
+
+    // 401 with OAuth expired-token body stays HTTP 401 NotAuthenticated (exit 3).
+    let list_tok = mock_json(&mut server, "GET", "/bugs/42/messages", &comments).await;
+    let edit_tok = server
+        .mock("POST", "/bugs/42/comments/1")
+        .with_status(401)
+        .with_body("Expired token")
+        .expect(1)
+        .create_async()
+        .await;
+    let err_tok = bugs::edit_bug_comment_raw(&client(&server), 42, 1, "fixed")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err_tok, LpError::Api { status: 401, .. }),
+        "{err_tok:?}"
+    );
+    assert_eq!(err_tok.exit_code(), 3);
+    assert_all(&[list_tok, edit_tok]).await;
+
+    // 400 on comment #0 surfaces set-description hint.
+    let list_400 = mock_json(&mut server, "GET", "/bugs/42/messages", &comments).await;
+    let edit_400 = server
+        .mock("POST", "/bugs/42/comments/0")
+        .with_status(400)
+        .with_body("Cannot edit initial bug description message")
+        .expect(1)
+        .create_async()
+        .await;
+    let err_400 = bugs::edit_bug_comment_raw(&client(&server), 42, 0, "fixed")
+        .await
+        .unwrap_err();
+    assert!(
+        err_400.to_string().contains("lpcli bug set-description"),
+        "{err_400}"
+    );
+    assert_all(&[list_400, edit_400]).await;
+}
+
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn add_bug_attachment_raw_reads_back_the_attachment() {
     let mut server = Server::new_async().await;
@@ -593,6 +932,7 @@ async fn add_bug_attachment_raw_reads_back_the_attachment() {
     assert_all(&[post, get]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn add_bug_attachment_raw_validates_source_and_reports_partial() {
     let mut server = Server::new_async().await;
@@ -630,6 +970,7 @@ async fn add_bug_attachment_raw_validates_source_and_reports_partial() {
     assert_all(&[post, get]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn subscribe_to_bug_raw_returns_exact_entry_and_partial_on_bad_body() {
     let mut server = Server::new_async().await;
@@ -679,6 +1020,7 @@ async fn subscribe_to_bug_raw_returns_exact_entry_and_partial_on_bad_body() {
 // PATCH mutations
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn task_patch_raw_mutations_send_json_and_return_exact_entry() {
     let mut server = Server::new_async().await;
@@ -721,6 +1063,7 @@ async fn task_patch_raw_mutations_send_json_and_return_exact_entry() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn bug_patch_raw_mutations_return_exact_entry() {
     let mut server = Server::new_async().await;
@@ -781,6 +1124,7 @@ async fn bug_patch_raw_mutations_return_exact_entry() {
     assert_all(&[description, tags, mark, unmark]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn mark_bug_as_duplicate_rejects_the_bug_itself_without_a_request() {
     let server = Server::new_async().await;
@@ -795,6 +1139,7 @@ async fn mark_bug_as_duplicate_rejects_the_bug_itself_without_a_request() {
     assert!(matches!(typed_error, LpError::Usage(_)), "{typed_error}");
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn typed_duplicate_helpers_patch_bug_and_unreadable_raw_responses_are_partial() {
     let mut server = Server::new_async().await;
@@ -869,6 +1214,7 @@ async fn typed_duplicate_helpers_patch_bug_and_unreadable_raw_responses_are_part
     bad_mark.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn patch_raw_unreadable_success_is_partial_but_rejection_is_not() {
     let mut server = Server::new_async().await;
@@ -921,6 +1267,7 @@ async fn patch_raw_unreadable_success_is_partial_but_rejection_is_not() {
 // Multi-step operations
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn delete_bug_comment_after_removing_attachment_reports_partial() {
     let mut server = Server::new_async().await;
@@ -967,13 +1314,59 @@ async fn delete_bug_comment_after_removing_attachment_reports_partial() {
     assert_all(&[list_comments, list_attachments, remove, delete]).await;
 }
 
+#[cfg(feature = "authentication")]
+#[tokio::test]
+async fn delete_bug_comment_validates_all_urls_before_removing_any_attachment() {
+    let mut server = Server::new_async().await;
+    let base = server.url();
+    let comment_url = format!("{base}/bugs/42/comments/1");
+    let comments = json!({"entries": [
+        {"self_link": format!("{base}/bugs/42/comments/0"), "index": 0},
+        {"self_link": comment_url, "index": 1}
+    ]});
+    let attachments = json!({"entries": [
+        {
+            "self_link": format!("{base}/bugs/42/+attachment/5"),
+            "message_link": comment_url
+        },
+        {
+            "self_link": "https://evil.example/bugs/42/+attachment/6",
+            "message_link": comment_url
+        }
+    ]});
+    let list_comments = mock_json(&mut server, "GET", "/bugs/42/messages", &comments).await;
+    let list_attachments =
+        mock_json(&mut server, "GET", "/bugs/42/attachments", &attachments).await;
+    let never_remove_first = mock_never(&mut server, "POST", "/bugs/42/+attachment/5").await;
+    let never_delete_comment = mock_never(&mut server, "POST", "/bugs/42/comments/1").await;
+
+    let err = bugs::delete_bug_comment(&client(&server), 42, 1)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("not on the configured Launchpad API origin"),
+        "{err}"
+    );
+    assert_all(&[
+        list_comments,
+        list_attachments,
+        never_remove_first,
+        never_delete_comment,
+    ])
+    .await;
+}
+
+#[cfg(feature = "authentication")]
 const TASK_PATH: &str = "/ubuntu/+source/apport/+bug/42";
 
+#[cfg(feature = "authentication")]
 async fn mock_task(server: &mut ServerGuard) -> Mock {
     let base = server.url();
     mock_json(server, "GET", TASK_PATH, &task(&base, "New")).await
 }
 
+#[cfg(feature = "authentication")]
 async fn mock_tracker_by_name(server: &mut ServerGuard, body: &Value) -> Mock {
     server
         .mock("GET", "/bugs/bugtrackers")
@@ -985,11 +1378,13 @@ async fn mock_tracker_by_name(server: &mut ServerGuard, body: &Value) -> Mock {
         .await
 }
 
+#[cfg(feature = "authentication")]
 async fn mock_watches(server: &mut ServerGuard, entries: &[Value]) -> Mock {
     let page = json!({"total_size": entries.len(), "start": 0, "entries": entries});
     mock_json(server, "GET", "/bugs/42/bug_watches", &page).await
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn link_bug_task_remote_raw_creates_watch_and_returns_exact_entries() {
     let mut server = Server::new_async().await;
@@ -1042,6 +1437,7 @@ async fn link_bug_task_remote_raw_creates_watch_and_returns_exact_entries() {
     assert_all(&[get_task, tracker_mock, list, post, get_watch, patch]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn link_bug_task_remote_raw_reused_watch_keeps_listed_entry() {
     let mut server = Server::new_async().await;
@@ -1076,6 +1472,7 @@ async fn link_bug_task_remote_raw_reused_watch_keeps_listed_entry() {
     assert_all(&[get_task, tracker_mock, list, post, patch]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn link_bug_task_remote_raw_failures_after_creating_watch_are_partial() {
     for case in ["read-back", "patch", "patch-body"] {
@@ -1142,6 +1539,7 @@ async fn link_bug_task_remote_raw_failures_after_creating_watch_are_partial() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn link_bug_task_remote_raw_reused_watch_patch_failure_is_not_partial() {
     let mut server = Server::new_async().await;
@@ -1182,6 +1580,7 @@ async fn link_bug_task_remote_raw_reused_watch_patch_failure_is_not_partial() {
     assert_all(&[get_task, tracker_mock, list, patch]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn link_bug_task_remote_raw_rejects_bad_input_as_usage_before_mutation() {
     // Foreign task URL: rejected before any request.
@@ -1249,6 +1648,7 @@ async fn link_bug_task_remote_raw_rejects_bad_input_as_usage_before_mutation() {
 // Tracker registration
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 fn query_by_base_url(base_url: &str) -> Matcher {
     Matcher::AllOf(vec![
         Matcher::UrlEncoded("ws.op".into(), "queryByBaseURL".into()),
@@ -1256,6 +1656,7 @@ fn query_by_base_url(base_url: &str) -> Matcher {
     ])
 }
 
+#[cfg(feature = "authentication")]
 async fn mock_query_by_base_url(server: &mut ServerGuard, base_url: &str, body: &str) -> Mock {
     server
         .mock("GET", "/bugs/bugtrackers")
@@ -1267,6 +1668,7 @@ async fn mock_query_by_base_url(server: &mut ServerGuard, base_url: &str, body: 
         .await
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn ensure_bug_tracker_raw_reuses_existing_tracker_unchanged() {
     let mut server = Server::new_async().await;
@@ -1292,6 +1694,7 @@ async fn ensure_bug_tracker_raw_reuses_existing_tracker_unchanged() {
     assert_all(&[query, post]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn ensure_bug_tracker_raw_creates_and_classifies_failures() {
     let base_url = "https://bugs.example.org/trac";
@@ -1344,6 +1747,7 @@ async fn ensure_bug_tracker_raw_creates_and_classifies_failures() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn ensure_bug_tracker_raw_rejects_invalid_requests_as_usage() {
     let mut server = Server::new_async().await;
@@ -1370,6 +1774,7 @@ async fn ensure_bug_tracker_raw_rejects_invalid_requests_as_usage() {
     assert_all(&[never_get, never_post]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn link_github_bug_task_raw_after_registering_tracker_is_partial() {
     let mut server = Server::new_async().await;

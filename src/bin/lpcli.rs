@@ -5,12 +5,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::IsTerminal;
 use std::str::FromStr;
+#[cfg(feature = "authentication")]
 use std::sync::Arc;
 
 #[path = "lpcli/config.rs"]
 mod config;
 #[path = "lpcli/display.rs"]
 mod display;
+#[cfg_attr(not(feature = "authentication"), allow(dead_code))]
 #[path = "lpcli/output.rs"]
 mod output;
 #[path = "lpcli/commands"]
@@ -18,6 +20,7 @@ mod commands {
     pub(crate) mod bug;
     pub(crate) mod builds;
     pub(crate) mod git;
+    #[cfg(feature = "authentication")]
     pub(crate) mod identity;
     pub(crate) mod queue;
     pub(crate) mod read_domains;
@@ -27,31 +30,37 @@ mod commands {
 use commands::bug::*;
 use commands::builds::*;
 use commands::git::*;
+#[cfg(feature = "authentication")]
 use commands::identity::*;
 use commands::queue::*;
 use commands::read_domains::*;
 use commands::webhook_snap_token::*;
 
-use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
+#[cfg(feature = "authentication")]
+use clap::ArgGroup;
+use clap::{Parser, Subcommand, ValueEnum};
 
 use display::Display;
 use output::{
     Block, ColorChoice, Column, CommentAttachment, CommentDate, CommentEntry, Level, Noun, Output,
-    OutputMode, ProgressChoice, Records, Report, Span, TimestampPrecision,
+    OutputMode, ProgressChoice, Records, Report, Span, TimestampPrecision, format_timestamp_str,
 };
 use ubuntu_info_rust::{Architecture, Pocket, SeriesInfo};
 
+#[cfg(feature = "authentication")]
 use lpcli::{
     access_tokens, auth,
-    bugs::{self, BugSearchParams},
-    client::{Collection, LaunchpadClient, Raw},
-    cves::{self, CveSearchParams},
-    download, git,
     hardware_key::{Authenticator, UsbAuthenticator},
     hardware_tokens::{
         self, GrantStore, HardwareLogin, HardwareTokenGrant, IssueGrantRequest, OAuthPermission,
         RegisteredAuthenticator, StoredIn,
     },
+};
+use lpcli::{
+    bugs::{self, BugSearchParams},
+    client::{Collection, LaunchpadClient, Raw},
+    cves::{self, CveSearchParams},
+    download, git,
     packages::{self, SourceSearchParams},
     people, projects,
     questions::{self, QuestionSearchParams},
@@ -64,6 +73,7 @@ use lpcli::{
 // ---------------------------------------------------------------------------
 
 /// Validate a comma-separated list of Ubuntu series arguments.
+#[cfg(feature = "authentication")]
 fn validate_ubuntu_series_list(value: &str) -> Result<(), String> {
     for part in value.split(',') {
         let part = part.trim();
@@ -374,6 +384,7 @@ fn validate_ubuntu_series(value: &str) -> Result<(), String> {
 }
 
 /// Validate a series argument when the target distribution is Ubuntu.
+#[cfg(feature = "authentication")]
 fn validate_series_for_target(target: &str, series: Option<&str>) -> Result<(), String> {
     if target.eq_ignore_ascii_case("ubuntu")
         && let Some(series) = series
@@ -384,6 +395,7 @@ fn validate_series_for_target(target: &str, series: Option<&str>) -> Result<(), 
 }
 
 /// Validate a comma-separated series list when the target distribution is Ubuntu.
+#[cfg(feature = "authentication")]
 fn validate_series_list_for_target(target: &str, series: Option<&str>) -> Result<(), String> {
     if target.eq_ignore_ascii_case("ubuntu")
         && let Some(series) = series
@@ -397,6 +409,7 @@ fn validate_series_list_for_target(target: &str, series: Option<&str>) -> Result
 ///
 /// Bug tasks can target non-Ubuntu distributions, so series names are only
 /// validated when the target is explicitly `ubuntu`.
+#[cfg(feature = "authentication")]
 fn validate_bug_series(
     target: &str,
     series: Option<&str>,
@@ -441,6 +454,7 @@ fn canonical_series<'a>(distro: &str, series: &'a str) -> &'a str {
 /// Canonicalise a comma-separated series list to short code names for Ubuntu.
 ///
 /// Non-Ubuntu distributions keep the original value.
+#[cfg(feature = "authentication")]
 fn canonical_series_list(distro: &str, series: &str) -> String {
     if distro.eq_ignore_ascii_case("ubuntu") {
         series
@@ -459,6 +473,7 @@ fn canonical_series_list(distro: &str, series: &str) -> String {
 ///
 /// Only Ubuntu targets are canonicalised; other distributions keep their
 /// series names unchanged.
+#[cfg(feature = "authentication")]
 fn canonical_bug_series(
     target: Option<&str>,
     series: Option<String>,
@@ -485,6 +500,7 @@ fn canonical_bug_series(
 )]
 struct Cli {
     /// Require authenticated reads; never downgrade when credentials are missing.
+    #[cfg(feature = "authentication")]
     #[arg(long, global = true, conflicts_with = "public")]
     authenticated: bool,
 
@@ -492,13 +508,13 @@ struct Cli {
     #[arg(
         long,
         global = true,
-        conflicts_with = "authenticated",
         long_help = "Read public data only. Never load stored credentials, touch a security key, or \
                      retry with authentication, even on HTTP 401/403/404. Private objects, fields and \
                      collection entries may be omitted. Complete private-inclusive results require \
                      authentication and may require a key touch. Not available for mutations or \
                      identity/security-management commands."
     )]
+    #[cfg_attr(feature = "authentication", arg(conflicts_with = "authenticated"))]
     public: bool,
 
     /// Output format: rich, plain, json, or tsv.
@@ -547,6 +563,7 @@ struct Cli {
     fields: Option<Vec<String>>,
 
     /// Print only the resulting self_link for mutations.
+    #[cfg(feature = "authentication")]
     #[arg(long, global = true)]
     quiet: bool,
 
@@ -560,6 +577,30 @@ struct Cli {
 
     #[command(subcommand)]
     command: Command,
+}
+
+fn cli_authenticated(cli: &Cli) -> bool {
+    #[cfg(feature = "authentication")]
+    {
+        cli.authenticated
+    }
+    #[cfg(not(feature = "authentication"))]
+    {
+        let _ = cli;
+        false
+    }
+}
+
+fn cli_quiet(cli: &Cli) -> bool {
+    #[cfg(feature = "authentication")]
+    {
+        cli.quiet
+    }
+    #[cfg(not(feature = "authentication"))]
+    {
+        let _ = cli;
+        false
+    }
 }
 
 fn parse_field_name(value: &str) -> Result<String, String> {
@@ -587,12 +628,15 @@ enum Command {
     Skills,
 
     /// Authenticate with Launchpad (OAuth login).
+    #[cfg(feature = "authentication")]
     Login(LoginArgs),
 
     /// Log out from Launchpad and remove stored credentials.
+    #[cfg(feature = "authentication")]
     Logout(LogoutArgs),
 
     /// Manage FIDO2 security keys and hardware-bound API tokens.
+    #[cfg(feature = "authentication")]
     #[command(subcommand)]
     HardwareToken(HardwareTokenCommand),
 
@@ -645,6 +689,7 @@ enum Command {
     Queue(QueueCommand),
 
     /// Manage personal access tokens for projects and Git repositories.
+    #[cfg(feature = "authentication")]
     #[command(subcommand)]
     AccessToken(AccessTokenCommand),
 }
@@ -653,59 +698,162 @@ enum Command {
 // Bug sub-commands
 // ---------------------------------------------------------------------------
 
-/// Bug task statuses accepted on the command line.
+/// Bug task statuses accepted when setting or adding a task on Launchpad.
 ///
 /// CLI values are kebab-case (e.g. `in-progress`, `wont-fix`); the `Display`
 /// implementation converts them to Launchpad's canonical form (e.g.
 /// `In Progress`, `Won't Fix`) for API calls and user-facing output.
-#[derive(Clone, Debug, Copy, ValueEnum)]
+///
+/// Every writable [`bugs::BugTaskStatus`] in Launchpad's `bug_task` schema is
+/// listed. Search-only `searchTasks` filters (`Incomplete (with response)` and
+/// `Incomplete (without response)`) and `Unknown` are excluded because
+/// Launchpad rejects them on `bug_task` updates. Arguments using this type set
+/// `ignore_case = true`, and multi-word variants carry Launchpad's display
+/// spelling as an alias, so `in-progress`, `In-Progress`, and `In Progress`
+/// all select the same status.
+#[cfg(feature = "authentication")]
+#[derive(Clone, Debug, Copy, PartialEq, Eq, ValueEnum)]
 enum BugTaskStatus {
     New,
+    Incomplete,
     Confirmed,
     Triaged,
+    #[value(alias = "in progress")]
     InProgress,
+    Deferred,
+    #[value(alias = "fix committed")]
     FixCommitted,
+    #[value(alias = "fix released")]
     FixReleased,
     Invalid,
+    #[value(alias = "won't fix", alias = "wont fix")]
     WontFix,
     Opinion,
     Expired,
+    #[value(alias = "does not exist")]
+    DoesNotExist,
 }
 
+#[cfg(feature = "authentication")]
 impl std::fmt::Display for BugTaskStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::New => write!(f, "New"),
-            Self::Confirmed => write!(f, "Confirmed"),
-            Self::Triaged => write!(f, "Triaged"),
-            Self::InProgress => write!(f, "In Progress"),
-            Self::FixCommitted => write!(f, "Fix Committed"),
-            Self::FixReleased => write!(f, "Fix Released"),
-            Self::Invalid => write!(f, "Invalid"),
-            Self::WontFix => write!(f, "Won't Fix"),
-            Self::Opinion => write!(f, "Opinion"),
-            Self::Expired => write!(f, "Expired"),
-        }
+        write!(f, "{}", bugs::BugTaskStatus::from(*self))
     }
 }
 
+#[cfg(feature = "authentication")]
 impl From<BugTaskStatus> for bugs::BugTaskStatus {
     fn from(status: BugTaskStatus) -> Self {
         match status {
             BugTaskStatus::New => Self::New,
+            BugTaskStatus::Incomplete => Self::Incomplete,
             BugTaskStatus::Confirmed => Self::Confirmed,
             BugTaskStatus::Triaged => Self::Triaged,
             BugTaskStatus::InProgress => Self::InProgress,
+            BugTaskStatus::Deferred => Self::Deferred,
             BugTaskStatus::FixCommitted => Self::FixCommitted,
             BugTaskStatus::FixReleased => Self::FixReleased,
             BugTaskStatus::Invalid => Self::Invalid,
             BugTaskStatus::WontFix => Self::WontFix,
             BugTaskStatus::Opinion => Self::Opinion,
             BugTaskStatus::Expired => Self::Expired,
+            BugTaskStatus::DoesNotExist => Self::DoesNotExist,
         }
     }
 }
 
+/// Bug task status filters accepted by `lpcli bug search`.
+///
+/// Covers all 15 values accepted by Launchpad's `searchTasks` API: the 13
+/// writable [`BugTaskStatus`] states plus the two search-only filters
+/// (`incomplete-with-response` and `incomplete-without-response`).
+#[derive(Clone, Debug, Copy, PartialEq, Eq, ValueEnum)]
+enum BugSearchStatus {
+    New,
+    Incomplete,
+    Confirmed,
+    Triaged,
+    #[value(alias = "in progress")]
+    InProgress,
+    Deferred,
+    #[value(alias = "fix committed")]
+    FixCommitted,
+    #[value(alias = "fix released")]
+    FixReleased,
+    Invalid,
+    #[value(alias = "won't fix", alias = "wont fix")]
+    WontFix,
+    Opinion,
+    Expired,
+    #[value(alias = "does not exist")]
+    DoesNotExist,
+    #[value(
+        alias = "incomplete (with response)",
+        alias = "incomplete with response"
+    )]
+    IncompleteWithResponse,
+    #[value(
+        alias = "incomplete (without response)",
+        alias = "incomplete without response"
+    )]
+    IncompleteWithoutResponse,
+}
+
+impl std::fmt::Display for BugSearchStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::New => write!(f, "{}", bugs::BugTaskStatus::New),
+            Self::Incomplete => write!(f, "{}", bugs::BugTaskStatus::Incomplete),
+            Self::Confirmed => write!(f, "{}", bugs::BugTaskStatus::Confirmed),
+            Self::Triaged => write!(f, "{}", bugs::BugTaskStatus::Triaged),
+            Self::InProgress => write!(f, "{}", bugs::BugTaskStatus::InProgress),
+            Self::Deferred => write!(f, "{}", bugs::BugTaskStatus::Deferred),
+            Self::FixCommitted => write!(f, "{}", bugs::BugTaskStatus::FixCommitted),
+            Self::FixReleased => write!(f, "{}", bugs::BugTaskStatus::FixReleased),
+            Self::Invalid => write!(f, "{}", bugs::BugTaskStatus::Invalid),
+            Self::WontFix => write!(f, "{}", bugs::BugTaskStatus::WontFix),
+            Self::Opinion => write!(f, "{}", bugs::BugTaskStatus::Opinion),
+            Self::Expired => write!(f, "{}", bugs::BugTaskStatus::Expired),
+            Self::DoesNotExist => write!(f, "{}", bugs::BugTaskStatus::DoesNotExist),
+            Self::IncompleteWithResponse => write!(f, "Incomplete (with response)"),
+            Self::IncompleteWithoutResponse => write!(f, "Incomplete (without response)"),
+        }
+    }
+}
+
+/// Clap value parser for [`BugSearchStatus`] that trims whitespace around
+/// comma-separated items (e.g. `"confirmed, in-progress"`).
+#[derive(Clone, Debug, Default)]
+struct TrimmedBugSearchStatusParser;
+
+impl clap::builder::TypedValueParser for TrimmedBugSearchStatusParser {
+    type Value = BugSearchStatus;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<Self::Value, clap::Error> {
+        let inner = clap::builder::EnumValueParser::<BugSearchStatus>::new();
+        match value.to_str() {
+            Some(text) => inner.parse_ref(cmd, arg, std::ffi::OsStr::new(text.trim())),
+            None => inner.parse_ref(cmd, arg, value),
+        }
+    }
+
+    fn possible_values(
+        &self,
+    ) -> Option<Box<dyn Iterator<Item = clap::builder::PossibleValue> + '_>> {
+        clap::builder::EnumValueParser::<BugSearchStatus>::new()
+            .possible_values()
+            .map(|iter| {
+                Box::new(iter.collect::<Vec<_>>().into_iter()) as Box<dyn Iterator<Item = _>>
+            })
+    }
+}
+
+#[cfg(feature = "authentication")]
 #[derive(Clone, Debug, Copy, ValueEnum)]
 enum BugTaskImportance {
     Undecided,
@@ -716,6 +864,7 @@ enum BugTaskImportance {
     Critical,
 }
 
+#[cfg(feature = "authentication")]
 impl std::fmt::Display for BugTaskImportance {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -729,6 +878,7 @@ impl std::fmt::Display for BugTaskImportance {
     }
 }
 
+#[cfg(feature = "authentication")]
 impl From<BugTaskImportance> for bugs::BugImportance {
     fn from(importance: BugTaskImportance) -> Self {
         match importance {
@@ -742,6 +892,7 @@ impl From<BugTaskImportance> for bugs::BugImportance {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[derive(Clone, Debug, Default)]
 struct TaskLinkSelector {
     target: Option<String>,
@@ -769,9 +920,18 @@ enum BugCommand {
         /// Project or distribution name (e.g. "ubuntu", "launchpad").
         #[arg(short, long, default_value = "ubuntu")]
         target: String,
-        /// Filter by status (e.g. "New", "Confirmed", "Fix Released").
-        #[arg(short, long)]
-        status: Option<String>,
+        /// Filter by status (e.g. "new", "confirmed", "in-progress",
+        /// "incomplete-with-response"; Launchpad's display spelling such as
+        /// "In Progress" is also accepted). Repeat the option or pass a
+        /// comma-separated list to match any of several statuses.
+        #[arg(
+            short,
+            long,
+            value_delimiter = ',',
+            ignore_case = true,
+            value_parser = TrimmedBugSearchStatusParser
+        )]
+        status: Vec<BugSearchStatus>,
         /// Filter by importance (e.g. "Critical", "High").
         #[arg(short, long)]
         importance: Option<String>,
@@ -785,18 +945,31 @@ enum BugCommand {
         /// Keyword search against bug titles and descriptions.
         #[arg(short, long)]
         keyword: Option<String>,
+        /// Filter by assignee Launchpad username (with or without the leading
+        /// "~") or API person URL.
+        #[arg(short = 'a', long)]
+        assignee: Option<String>,
         /// Maximum results to return.
         #[arg(short, long, default_value = "25")]
         limit: u32,
     },
     /// Add a comment to a bug, optionally with a file attachment.
+    #[cfg(feature = "authentication")]
+    #[command(
+        group(ArgGroup::new("message_source")
+            .required(true)
+            .args(["message", "message_file"])),
+    )]
     AddComment {
         /// The Launchpad bug number.
         #[arg(short, long)]
         bug_id: u64,
-        /// Comment text.
+        /// Comment text. Mutually exclusive with --message-file.
         #[arg(short, long)]
-        message: String,
+        message: Option<String>,
+        /// Path to a file containing the comment text ('-' = stdin).
+        #[arg(long, value_name = "PATH")]
+        message_file: Option<String>,
         /// Path to a local file to attach to the comment.
         #[arg(short = 'f', long)]
         attachment_file: Option<String>,
@@ -810,7 +983,38 @@ enum BugCommand {
         #[arg(short = 'a', long)]
         attachment_type: Option<String>,
     },
+    /// Edit a comment you previously added, keeping the old text as a revision.
+    ///
+    /// The comment is identified by its index number as shown in
+    /// `lpcli bug comments`; with JSON output the index is in
+    /// `lpcli.comment_indexes`. You must be the original author of the comment
+    /// (comment #0 is the bug description; use `lpcli bug set-description` to edit it).
+    #[cfg(feature = "authentication")]
+    #[command(
+        group(ArgGroup::new("message_source")
+            .required(true)
+            .args(["message", "message_file"])),
+    )]
+    EditComment {
+        /// The Launchpad bug number.
+        #[arg(short, long)]
+        bug_id: u64,
+        /// The comment index to edit, as shown by 'lpcli bug comments'.
+        #[arg(short, long)]
+        comment_index: u64,
+        /// New comment text. Mutually exclusive with --message-file.
+        #[arg(short, long)]
+        message: Option<String>,
+        /// Path to a file containing the new comment text ('-' = stdin).
+        #[arg(long, value_name = "PATH")]
+        message_file: Option<String>,
+    },
     /// List comments on a bug.
+    ///
+    /// JSON output includes `lpcli.comment_indexes`, one index per message in
+    /// `messages.entries` order (deleted comments included), for use with
+    /// `delete-comment` and `edit-comment`. TSV output has the same value in
+    /// its trailing `comment_index` column.
     Comments {
         /// The Launchpad bug number.
         #[arg(short, long)]
@@ -820,6 +1024,7 @@ enum BugCommand {
     ///
     /// The comment is identified by its index number as shown in
     /// `lpcli bug comments`. You must be the original author of the comment.
+    #[cfg(feature = "authentication")]
     DeleteComment {
         /// The Launchpad bug number.
         #[arg(short, long)]
@@ -829,6 +1034,7 @@ enum BugCommand {
         comment_index: u64,
     },
     /// Create a new bug on a project or distribution.
+    #[cfg(feature = "authentication")]
     Create {
         /// Project or distribution name (e.g. "ubuntu", "launchpad").
         #[arg(short, long, default_value = "ubuntu")]
@@ -856,6 +1062,7 @@ enum BugCommand {
         attachment_type: Option<String>,
     },
     /// Change the description of a bug.
+    #[cfg(feature = "authentication")]
     #[command(
         group(ArgGroup::new("description_source")
             .required(true)
@@ -874,6 +1081,7 @@ enum BugCommand {
         description_file: Option<String>,
     },
     /// Mark a bug as a duplicate of another bug.
+    #[cfg(feature = "authentication")]
     MarkDuplicate {
         /// The Launchpad bug number to mark as a duplicate.
         #[arg(short, long)]
@@ -883,12 +1091,14 @@ enum BugCommand {
         duplicate_of: u64,
     },
     /// Remove a duplicate marker from a bug.
+    #[cfg(feature = "authentication")]
     UnmarkDuplicate {
         /// The Launchpad bug number to unmark as a duplicate.
         #[arg(short, long)]
         bug_id: u64,
     },
     /// Change the status of a bug task.
+    #[cfg(feature = "authentication")]
     #[command(
         group(ArgGroup::new("target_spec")
             .required(true)
@@ -932,11 +1142,13 @@ enum BugCommand {
         /// --many-series, and --all-series.
         #[arg(long)]
         no_series: bool,
-        /// New status (e.g. "confirmed", "fix-released", "in-progress").
-        #[arg(short, long)]
+        /// New status (e.g. "confirmed", "fix-released", "in-progress";
+        /// Launchpad's display spelling such as "In Progress" is also accepted).
+        #[arg(short, long, ignore_case = true)]
         status: BugTaskStatus,
     },
     /// Change the importance of a bug task.
+    #[cfg(feature = "authentication")]
     #[command(
         group(ArgGroup::new("target_spec")
             .required(true)
@@ -985,6 +1197,7 @@ enum BugCommand {
         importance: BugTaskImportance,
     },
     /// Assign a bug task to a Launchpad user.
+    #[cfg(feature = "authentication")]
     #[command(
         group(ArgGroup::new("target_spec")
             .required(true)
@@ -1033,6 +1246,7 @@ enum BugCommand {
         name: String,
     },
     /// Subscribe a person to a bug.
+    #[cfg(feature = "authentication")]
     Subscribe {
         /// The Launchpad bug number.
         #[arg(short, long)]
@@ -1042,6 +1256,7 @@ enum BugCommand {
         name: String,
     },
     /// Unsubscribe a person from a bug.
+    #[cfg(feature = "authentication")]
     Unsubscribe {
         /// The Launchpad bug number.
         #[arg(short, long)]
@@ -1063,6 +1278,7 @@ enum BugCommand {
         bug_id: u64,
     },
     /// Add a new bug task to a bug, optionally targeting a specific series.
+    #[cfg(feature = "authentication")]
     #[command(
         group(ArgGroup::new("series_spec")
             .args(["series", "many_series"])),
@@ -1089,7 +1305,7 @@ enum BugCommand {
         #[arg(long)]
         importance: Option<BugTaskImportance>,
         /// Task status (e.g. "new", "confirmed", "in-progress").
-        #[arg(long)]
+        #[arg(long, ignore_case = true)]
         status: Option<BugTaskStatus>,
         /// Launchpad username to assign (without ~).
         #[arg(long)]
@@ -1102,6 +1318,7 @@ enum BugCommand {
         remote_bug: Option<String>,
     },
     /// Delete bug tasks from a bug matching the given target and optional series.
+    #[cfg(feature = "authentication")]
     #[command(
         group(ArgGroup::new("series_spec")
             .args(["series", "many_series"])),
@@ -1129,6 +1346,7 @@ enum BugCommand {
     ///
     /// Remove operations run before add operations, so existing tags can be
     /// cleared and replaced in a single invocation.
+    #[cfg(feature = "authentication")]
     #[command(
         group(ArgGroup::new("add_spec")
             .args(["add_tag", "add_many_tags"])),
@@ -1194,6 +1412,7 @@ enum BugCommand {
     /// In both forms the task to link is selected the same way, via
     /// --target/--package/--series or a direct --task-url; the --github
     /// shorthand never guesses which task to modify.
+    #[cfg(feature = "authentication")]
     #[command(
         alias = "link-task",
         group(ArgGroup::new("remote_link_spec")
@@ -1246,6 +1465,7 @@ enum BugCommand {
     /// bugs.launchpad.net/bugs/<bug-id>/+watch/<watch-id>, which has a
     /// "Delete Bug Watch" button. Use `lpcli bug watches` to list watches,
     /// including orphaned ones left behind by unlinking.
+    #[cfg(feature = "authentication")]
     #[command(alias = "unlink-task", alias = "unlink-bug")]
     UnlinkRemote {
         /// The Launchpad bug number.
@@ -1298,6 +1518,7 @@ enum BugCommand {
         search: Option<String>,
     },
     /// Manage remote bug trackers registered in Launchpad.
+    #[cfg(feature = "authentication")]
     Tracker {
         #[command(subcommand)]
         command: TrackerCommand,
@@ -1305,6 +1526,7 @@ enum BugCommand {
 }
 
 /// Sub-commands for managing remote bug trackers.
+#[cfg(feature = "authentication")]
 #[derive(Clone, Debug, Subcommand)]
 enum TrackerCommand {
     /// Create a remote bug tracker, or idempotently ensure it exists.
@@ -1376,6 +1598,7 @@ enum TrackerCommand {
 /// * full URLs are rejected with a targeted message (the library parser
 ///   also accepts `github.com` issue/PR URLs for programmatic use, but the
 ///   CLI shorthand is `owner/repo#N` only).
+#[cfg(feature = "authentication")]
 fn parse_github_ref(value: &str) -> Result<bugs::GitHubBugRef, String> {
     if value.chars().any(char::is_whitespace) {
         return Err(format!(
@@ -1397,6 +1620,7 @@ fn parse_github_ref(value: &str) -> Result<bugs::GitHubBugRef, String> {
 /// (https only, exact github.com host, no user information, no explicit
 /// port, no query or fragment, no empty path segments).
 /// Delegates entirely to [`bugs::parse_github_issues_base_url`].
+#[cfg(feature = "authentication")]
 fn parse_github_issues_base_url(base_url: &str) -> Option<(String, String)> {
     bugs::parse_github_issues_base_url(base_url).ok()
 }
@@ -1408,6 +1632,7 @@ fn parse_github_issues_base_url(base_url: &str) -> Option<(String, String)> {
 /// operation expects (e.g. "GitHub Issues", also available as
 /// [`bugs::BUG_TRACKER_TYPE_GITHUB`]), and that `bug remote-bug-trackers`
 /// prints in its Type column.
+#[cfg(feature = "authentication")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum TrackerType {
     /// GitHub Issues (github.com).
@@ -1443,6 +1668,7 @@ enum TrackerType {
     Email,
 }
 
+#[cfg(feature = "authentication")]
 impl TrackerType {
     /// The literal `bug_tracker_type` string Launchpad expects for this type
     /// (GitHub shares the library constant as its single source of truth).
@@ -1465,6 +1691,7 @@ impl TrackerType {
     }
 }
 
+#[cfg(feature = "authentication")]
 impl std::fmt::Display for TrackerType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = match self {
@@ -1493,6 +1720,7 @@ impl std::fmt::Display for TrackerType {
 /// a watch URL is built by appending the remote bug ID to this URL, so a
 /// query, fragment or embedded credentials would corrupt or leak into every
 /// generated watch URL.
+#[cfg(feature = "authentication")]
 fn parse_tracker_base_url(value: &str) -> Result<String, String> {
     let url = url::Url::parse(value).map_err(|e| format!("invalid base URL '{value}': {e}"))?;
     match url.scheme() {
@@ -1533,6 +1761,7 @@ fn parse_tracker_base_url(value: &str) -> Result<String, String> {
 /// network): the requested tracker type as Launchpad's literal
 /// `bug_tracker_type` string, and the tracker name to request (explicit
 /// `--name`; when omitted no name is sent and Launchpad derives one).
+#[cfg(feature = "authentication")]
 #[derive(Debug)]
 struct ResolvedTrackerCreate {
     base_url: String,
@@ -1556,6 +1785,7 @@ struct ResolvedTrackerCreate {
 ///   no name is sent: Launchpad derives one from the base URL (for
 ///   `github.com` URLs, its auto-github-<owner>-<repo> convention) and owns
 ///   collision suffixing.
+#[cfg(feature = "authentication")]
 fn resolve_tracker_create(
     base_url: &str,
     tracker_type: Option<TrackerType>,
@@ -1930,6 +2160,7 @@ enum BuildCommand {
         include_upload_logs: bool,
     },
     /// Retry an eligible build or a filtered set of builds.
+    #[cfg(feature = "authentication")]
     #[command(after_help = "Examples:
   lpcli package build retry --build-id 33824576 --ppa my-username/my-ppa
   lpcli package build retry --ppa my-username/my-ppa --series noble --arch amd64 --state failed --dry-run
@@ -2240,6 +2471,7 @@ enum WebhookCommand {
         target: String,
     },
     /// Create a new webhook.
+    #[cfg(feature = "authentication")]
     Create {
         /// Target path (project name, distro name, or Git repository path).
         #[arg(short, long)]
@@ -2258,12 +2490,14 @@ enum WebhookCommand {
         secret: Option<String>,
     },
     /// Delete a webhook.
+    #[cfg(feature = "authentication")]
     Delete {
         /// Webhook self_link URL.
         #[arg(short, long)]
         webhook_url: String,
     },
     /// Send a test ping delivery to a webhook.
+    #[cfg(feature = "authentication")]
     Ping {
         /// Webhook self_link URL.
         #[arg(short, long)]
@@ -2317,6 +2551,12 @@ enum SnapCommand {
         /// Snap recipe name.
         #[arg(short, long)]
         name: String,
+        /// Project the recipe belongs to (for project-scoped recipes).
+        #[arg(long)]
+        project: Option<String>,
+        /// Also report the most recent completed build (one extra request).
+        #[arg(long)]
+        last_build: bool,
     },
     /// Find snap recipes owned by a person.
     Find {
@@ -2332,8 +2572,30 @@ enum SnapCommand {
         /// Snap recipe name.
         #[arg(short, long)]
         name: String,
+        /// Project the recipe belongs to (for project-scoped recipes).
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// List recent completed builds for a snap recipe.
+    ///
+    /// Shows when the recipe last built and whether the builds succeeded, so
+    /// a recipe that no longer builds is distinguishable from a live one.
+    CompletedBuilds {
+        /// Owner Launchpad name (without ~).
+        #[arg(short, long)]
+        owner: String,
+        /// Snap recipe name.
+        #[arg(short, long)]
+        name: String,
+        /// Project the recipe belongs to (for project-scoped recipes).
+        #[arg(long)]
+        project: Option<String>,
+        /// Maximum number of recent completed builds to return (default: 30).
+        #[arg(short, long, default_value = "30", value_parser = parse_positive_u32_limit)]
+        limit: u32,
     },
     /// Request new builds for a snap recipe.
+    #[cfg(feature = "authentication")]
     RequestBuilds {
         /// Owner Launchpad name (without ~).
         #[arg(short, long)]
@@ -2341,6 +2603,9 @@ enum SnapCommand {
         /// Snap recipe name.
         #[arg(short, long)]
         name: String,
+        /// Project the recipe belongs to (for project-scoped recipes).
+        #[arg(long)]
+        project: Option<String>,
         /// Pocket (default: "Release").
         #[arg(short, long, default_value = "Release", value_parser = parse_pocket)]
         pocket: Pocket,
@@ -2463,6 +2728,7 @@ enum QueueCommand {
         series: Option<String>,
     },
     /// Accept a package in the upload queue (requires queue-admin permissions).
+    #[cfg(feature = "authentication")]
     #[command(after_help = "Examples:
   lpcli queue accept --name mutter --version 51.0-1ubuntu4 --status unapproved --arch source --series tenacious --ppa my-username/my-ppa")]
     Accept {
@@ -2495,6 +2761,7 @@ enum QueueCommand {
         series: Option<String>,
     },
     /// Reject a package in the upload queue (requires queue-admin permissions).
+    #[cfg(feature = "authentication")]
     #[command(after_help = "Examples:
   lpcli queue reject --name mutter --version 51.0-1ubuntu4 --status unapproved --arch source --series tenacious --ppa my-username/my-ppa --comment \"Needs a bug fix.\"")]
     Reject {
@@ -2535,6 +2802,7 @@ enum QueueCommand {
 // Login, logout and hardware-token sub-commands
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 #[derive(Clone, Debug, clap::Args)]
 struct LoginArgs {
     /// Log in with a hardware-bound grant, which needs a USB FIDO2 security
@@ -2562,6 +2830,7 @@ struct LoginArgs {
     credential_id: Option<String>,
 }
 
+#[cfg(feature = "authentication")]
 #[derive(Clone, Debug, clap::Args)]
 struct LogoutArgs {
     /// Only remove the classic OAuth credentials (e.g. the bootstrap token
@@ -2576,6 +2845,7 @@ struct LogoutArgs {
 }
 
 /// OAuth permission levels for hardware-bound grants.
+#[cfg(feature = "authentication")]
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum PermissionArg {
     /// Read public data.
@@ -2588,6 +2858,7 @@ enum PermissionArg {
     ChangeAnything,
 }
 
+#[cfg(feature = "authentication")]
 impl From<PermissionArg> for OAuthPermission {
     fn from(arg: PermissionArg) -> Self {
         match arg {
@@ -2600,6 +2871,7 @@ impl From<PermissionArg> for OAuthPermission {
 }
 
 /// Parse an expiry given as `YYYY-MM-DD` (midnight UTC) or RFC 3339.
+#[cfg(feature = "authentication")]
 fn parse_expiry(value: &str) -> Result<jiff::Timestamp, String> {
     if let Some(date) = lpcli::time::parse_rfc3339_timestamp(value) {
         return Ok(date);
@@ -2611,6 +2883,7 @@ fn parse_expiry(value: &str) -> Result<jiff::Timestamp, String> {
         .ok_or_else(|| format!("invalid date '{value}'; use YYYY-MM-DD or RFC 3339"))
 }
 
+#[cfg(feature = "authentication")]
 #[derive(Clone, Debug, Subcommand)]
 enum HardwareTokenCommand {
     /// List the security keys registered with your account.
@@ -2687,6 +2960,7 @@ enum HardwareTokenCommand {
 // AccessToken sub-commands
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 #[derive(Clone, Debug, Subcommand)]
 enum AccessTokenCommand {
     /// Issue a personal access token for a project.
@@ -2760,6 +3034,7 @@ fn handle_skills(output: &Output) -> lpcli::error::Result<()> {
 async fn main() {
     let mut cli = Cli::parse();
     cli.no_input |= !std::io::stdin().is_terminal();
+    #[cfg(feature = "authentication")]
     set_prompts_disabled(cli.no_input);
     if let Err(e) = validate_cli(&cli) {
         e.exit();
@@ -2767,15 +3042,11 @@ async fn main() {
     let env = output::Environment::from_process();
     let terminals = output::terminals();
     let mut output = initial_error_output(&cli, &env, terminals);
-    if let Err(e) = run_command(
-        cli,
-        config::load,
-        handle_clear_cache,
-        &mut output,
-        &env,
-        terminals,
-    )
-    .await
+    #[cfg(feature = "authentication")]
+    let clear_cache = handle_clear_cache;
+    #[cfg(not(feature = "authentication"))]
+    let clear_cache = || Ok(());
+    if let Err(e) = run_command(cli, config::load, clear_cache, &mut output, &env, terminals).await
     {
         eprint!("{}", output.render_error(&e));
         std::process::exit(e.exit_code());
@@ -2816,12 +3087,13 @@ fn validate_cli(cli: &Cli) -> Result<(), clap::Error> {
             "--fields requires JSON output\n",
         ));
     }
-    if cli.quiet && !is_mutation(&cli.command) {
+    if cli_quiet(cli) && !is_mutation(&cli.command) {
         return Err(clap::Error::raw(
             clap::error::ErrorKind::ArgumentConflict,
             "--quiet is only available for mutations\n",
         ));
     }
+    #[cfg(feature = "authentication")]
     if cli.no_input && requires_prompt(&cli.command) {
         let message = if matches!(
             &cli.command,
@@ -2839,7 +3111,8 @@ fn validate_cli(cli: &Cli) -> Result<(), clap::Error> {
         ));
     }
     let result = match &cli.command {
-        Command::Bug(cmd) => match cmd {
+        #[cfg(feature = "authentication")]
+        Command::Bug(
             BugCommand::AddTask {
                 target,
                 series,
@@ -2851,28 +3124,34 @@ fn validate_cli(cli: &Cli) -> Result<(), clap::Error> {
                 series,
                 many_series,
                 ..
-            } => validate_bug_series(target, series.as_deref(), many_series.as_deref()),
-            BugCommand::MarkDuplicate {
-                bug_id,
-                duplicate_of,
-            } if bug_id == duplicate_of => Err(format!(
-                "a bug cannot be marked as a duplicate of itself (bug #{bug_id})"
-            )),
+            },
+        ) => validate_bug_series(target, series.as_deref(), many_series.as_deref()),
+        #[cfg(feature = "authentication")]
+        Command::Bug(BugCommand::MarkDuplicate {
+            bug_id,
+            duplicate_of,
+        }) if bug_id == duplicate_of => Err(format!(
+            "a bug cannot be marked as a duplicate of itself (bug #{bug_id})"
+        )),
+        #[cfg(feature = "authentication")]
+        Command::Bug(
             BugCommand::LinkRemote { target, series, .. }
-            | BugCommand::UnlinkRemote { target, series, .. } => {
-                validate_series_for_target(target.as_deref().unwrap_or(""), series.as_deref())
-            }
-            BugCommand::Tracker {
-                command:
-                    TrackerCommand::Create {
-                        base_url,
-                        tracker_type,
-                        name,
-                        ..
-                    },
-            } => resolve_tracker_create(base_url, *tracker_type, name.as_deref()).map(|_| ()),
-            _ => Ok(()),
-        },
+            | BugCommand::UnlinkRemote { target, series, .. },
+        ) => validate_series_for_target(target.as_deref().unwrap_or(""), series.as_deref()),
+        Command::Bug(BugCommand::Search {
+            assignee: Some(assignee),
+            ..
+        }) => validate_bug_search_assignee(assignee),
+        #[cfg(feature = "authentication")]
+        Command::Bug(BugCommand::Tracker {
+            command:
+                TrackerCommand::Create {
+                    base_url,
+                    tracker_type,
+                    name,
+                    ..
+                },
+        }) => resolve_tracker_create(base_url, *tracker_type, name.as_deref()).map(|_| ()),
         Command::Package(cmd) => match cmd {
             PackageCommand::Series { series, distro } => validate_series_for_distro(distro, series),
             PackageCommand::Search { series, distro, .. } => {
@@ -2943,6 +3222,7 @@ fn validate_cli(cli: &Cli) -> Result<(), clap::Error> {
                         )
                     }
                 }
+                #[cfg(feature = "authentication")]
                 BuildCommand::Retry {
                     build_id,
                     build_url,
@@ -2990,16 +3270,139 @@ fn validate_cli(cli: &Cli) -> Result<(), clap::Error> {
         Command::Queue(cmd) => match cmd {
             QueueCommand::Search { distro, series, .. }
             | QueueCommand::Download { distro, series, .. }
-            | QueueCommand::Info { distro, series, .. }
-            | QueueCommand::Accept { distro, series, .. }
+            | QueueCommand::Info { distro, series, .. } => {
+                validate_optional_series_for_distro(distro, series.as_deref())
+            }
+            #[cfg(feature = "authentication")]
+            QueueCommand::Accept { distro, series, .. }
             | QueueCommand::Reject { distro, series, .. } => {
                 validate_optional_series_for_distro(distro, series.as_deref())
             }
         },
+        Command::Snap(cmd) => validate_snap_command(cmd),
         _ => Ok(()),
     };
 
     result.map_err(|msg| clap::Error::raw(clap::error::ErrorKind::InvalidValue, msg))
+}
+
+fn validate_snap_segment(flag: &str, value: &str) -> Result<(), String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed != value
+        || matches!(value, "." | "..")
+        || value.contains(['/', '\\', '?', '#'])
+        || value.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "{flag} must be a single non-empty Launchpad path segment"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_snap_command(cmd: &SnapCommand) -> Result<(), String> {
+    let (owner, name, project) = match cmd {
+        SnapCommand::Show {
+            owner,
+            name,
+            project,
+            ..
+        }
+        | SnapCommand::Builds {
+            owner,
+            name,
+            project,
+        }
+        | SnapCommand::CompletedBuilds {
+            owner,
+            name,
+            project,
+            ..
+        } => (owner.as_str(), Some(name.as_str()), project.as_deref()),
+        #[cfg(feature = "authentication")]
+        SnapCommand::RequestBuilds {
+            owner,
+            name,
+            project,
+            ..
+        } => (owner.as_str(), Some(name.as_str()), project.as_deref()),
+        SnapCommand::Find { owner } => (owner.as_str(), None, None),
+    };
+    validate_snap_segment("--owner", owner)?;
+    if let Some(name) = name {
+        validate_snap_segment("--name", name)?;
+    }
+    if let Some(project) = project {
+        validate_snap_segment("--project", project)?;
+    }
+    Ok(())
+}
+
+fn validate_bug_search_assignee(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("--assignee must not be empty".into());
+    }
+    if trimmed.contains("://") {
+        let safe = lpcli::download::redact_url_for_display(trimmed);
+        let parsed = url::Url::parse(trimmed)
+            .map_err(|e| format!("invalid --assignee URL '{safe}': {e}"))?;
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(format!(
+                "--assignee URL must not contain credentials: '{safe}'"
+            ));
+        }
+        if parsed.query().is_some() || parsed.fragment().is_some() {
+            return Err(format!(
+                "--assignee URL must not contain a query string or fragment: '{safe}'"
+            ));
+        }
+        let host = parsed.host_str().unwrap_or("");
+        let is_prod_api = parsed.scheme() == "https"
+            && host == "api.launchpad.net"
+            && parsed.port_or_known_default() == Some(443);
+        let is_loopback = matches!(parsed.scheme(), "http" | "https")
+            && matches!(host, "127.0.0.1" | "localhost" | "[::1]");
+        if !is_prod_api && !is_loopback {
+            return Err(format!(
+                "--assignee URL must target https://api.launchpad.net: '{safe}'"
+            ));
+        }
+        let segments: Vec<&str> = parsed
+            .path()
+            .trim_end_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+        let valid_person_path = match segments.as_slice() {
+            [person] | ["devel" | "1.0" | "beta", person] => {
+                person.starts_with('~') && person.len() > 1
+            }
+            _ => false,
+        };
+        if !valid_person_path {
+            return Err(format!(
+                "--assignee URL must point to a Launchpad person resource (e.g. https://api.launchpad.net/devel/~username): '{safe}'"
+            ));
+        }
+        return Ok(());
+    }
+    let username = trimmed.strip_prefix('~').unwrap_or(trimmed);
+    if username.is_empty()
+        || username.starts_with('~')
+        || matches!(username, "." | "..")
+        || username.contains(['/', '\\', '?', '#'])
+        || username
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(
+            "--assignee must be a valid Launchpad username (with or without leading '~') or API person URL"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 fn resolve_command_output(
@@ -3062,6 +3465,7 @@ async fn run_command(
     env: &output::Environment,
     terminals: (bool, bool),
 ) -> lpcli::error::Result<()> {
+    #[cfg(feature = "authentication")]
     if matches!(
         &cli.command,
         Command::HardwareToken(HardwareTokenCommand::ClearCache)
@@ -3069,6 +3473,9 @@ async fn run_command(
         clear_cache()?;
         return output.print(&clear_cache_report());
     }
+    #[cfg(not(feature = "authentication"))]
+    let _ = clear_cache;
+
     let settings = load_config()?;
     *output = resolve_command_output(&cli, &settings, env, terminals)
         .map_err(lpcli::error::LpError::Usage)?;
@@ -3076,20 +3483,25 @@ async fn run_command(
         output.warn(warning)?;
     }
     let cache_timeout = hardware_token_cache_timeout(&settings);
-    let policy = read_auth_policy(&cli.command, cli.authenticated, cli.public);
-    let (quiet, no_input) = (cli.quiet, cli.no_input);
+    let (authenticated, quiet, no_input) = (cli_authenticated(&cli), cli_quiet(&cli), cli.no_input);
+    let policy = read_auth_policy(&cli.command, authenticated, cli.public);
 
     match cli.command {
         Command::Status => handle_status(output).await?,
         Command::Schema => output.print(&schema_report())?,
 
+        #[cfg(feature = "authentication")]
         Command::Login(args) => handle_login(args, output, no_input, cache_timeout).await?,
+        #[cfg(feature = "authentication")]
         Command::Logout(args) => handle_logout(args, output)?,
+        #[cfg(feature = "authentication")]
         Command::HardwareToken(cmd) => {
             handle_hardware_token(cmd, output, quiet, no_input, cache_timeout).await?
         }
 
-        Command::Bug(cmd) => handle_bug(cmd, output, quiet, policy, cache_timeout).await?,
+        Command::Bug(cmd) => {
+            handle_bug(cmd, output, quiet, no_input, policy, cache_timeout).await?
+        }
         Command::Person(cmd) => handle_person(cmd, output, policy, cache_timeout).await?,
         Command::Package(cmd) => {
             handle_package(cmd, output, quiet, no_input, policy, cache_timeout).await?
@@ -3099,13 +3511,12 @@ async fn run_command(
         Command::Git(cmd) => handle_git(cmd, output, policy, cache_timeout).await?,
         Command::Spec(cmd) => handle_spec(cmd, output, policy, cache_timeout).await?,
         Command::Question(cmd) => handle_question(cmd, output, policy, cache_timeout).await?,
-        Command::Webhook(cmd) => handle_webhook(cmd, output, cli.quiet, cache_timeout).await?,
+        Command::Webhook(cmd) => handle_webhook(cmd, output, quiet, policy, cache_timeout).await?,
         Command::Translation(cmd) => handle_translation(cmd, output, policy, cache_timeout).await?,
-        Command::Snap(cmd) => handle_snap(cmd, output, cli.quiet, policy, cache_timeout).await?,
-        Command::Queue(cmd) => handle_queue(cmd, output, cli.quiet, policy, cache_timeout).await?,
-        Command::AccessToken(cmd) => {
-            handle_access_token(cmd, output, cli.quiet, cache_timeout).await?
-        }
+        Command::Snap(cmd) => handle_snap(cmd, output, quiet, policy, cache_timeout).await?,
+        Command::Queue(cmd) => handle_queue(cmd, output, quiet, policy, cache_timeout).await?,
+        #[cfg(feature = "authentication")]
+        Command::AccessToken(cmd) => handle_access_token(cmd, output, quiet, cache_timeout).await?,
         Command::Skills => handle_skills(output)?,
     }
 
@@ -3217,13 +3628,22 @@ fn validate_build_filter_args(
 
 /// Display authentication status and Launchpad server reachability.
 ///
-/// Both checks run concurrently to minimise latency.
+/// Both checks run concurrently to minimise latency when authentication is
+/// enabled; anonymous builds check server reachability only.
+#[cfg(feature = "authentication")]
 async fn handle_status(output: &Output) -> lpcli::error::Result<()> {
     let (server, auth) = tokio::join!(status::check_server(), status::check_auth());
     output.print(&status_report(&server, &auth))
 }
 
+#[cfg(not(feature = "authentication"))]
+async fn handle_status(output: &Output) -> lpcli::error::Result<()> {
+    let server = status::check_server().await;
+    output.print(&anonymous_status_report(&server))
+}
+
 /// Which kind of stored credentials `status` found.
+#[cfg(feature = "authentication")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StatusCredentials {
     HardwareToken,
@@ -3231,6 +3651,7 @@ enum StatusCredentials {
     None,
 }
 
+#[cfg(feature = "authentication")]
 impl StatusCredentials {
     fn key(self) -> &'static str {
         match self {
@@ -3247,10 +3668,13 @@ impl StatusCredentials {
 /// lpcli-defined object under the `lpcli` member. It names the account but
 /// never contains credentials, tokens, or grant secrets, which `AuthStatus`
 /// does not carry.
+#[cfg(feature = "authentication")]
 fn status_report(server: &status::ServerStatus, auth: &status::AuthStatus) -> Report {
     // Launchpad names have no leading `~`; the display form adds one.
     let name = |account: &str| account.trim_start_matches('~').to_string();
-    let (credentials, account, verified) = if let Some(account) = &auth.hardware_account {
+    let (credentials, account, verified) = if auth.hardware_error.is_some() {
+        (StatusCredentials::HardwareToken, None, false)
+    } else if let Some(account) = &auth.hardware_account {
         (StatusCredentials::HardwareToken, Some(name(account)), false)
     } else if auth.logged_in {
         let account = auth.username.as_deref().map(name);
@@ -3260,46 +3684,86 @@ fn status_report(server: &status::ServerStatus, auth: &status::AuthStatus) -> Re
         (StatusCredentials::None, None, false)
     };
 
-    let mut blocks = vec![Block::Heading("Authentication".into())];
-    match (credentials, &account) {
-        (StatusCredentials::HardwareToken, Some(account)) => {
-            blocks.push(Block::Status(
+    let mut auth_blocks = vec![Block::Heading("Authentication".into())];
+    if let Some(error) = &auth.hardware_error {
+        auth_blocks.push(Block::Status(
+            Level::Error,
+            vec![Span::Text(
+                "Hardware-bound grant could not be loaded.".into(),
+            )],
+        ));
+        auth_blocks.push(Block::Field("Reason", error.clone()));
+    } else {
+        match (credentials, &account) {
+            (StatusCredentials::HardwareToken, Some(account)) => {
+                auth_blocks.push(Block::Status(
+                    Level::Ok,
+                    vec![
+                        Span::Text("Hardware-bound grant stored for ".into()),
+                        Span::Name(format!("~{account}")),
+                    ],
+                ));
+                auth_blocks.push(Block::Note(vec![Span::Text(
+                    "Not verified with Launchpad, which would need a touch of your security key."
+                        .into(),
+                )]));
+            }
+            (StatusCredentials::OAuth, Some(account)) => auth_blocks.push(Block::Status(
                 Level::Ok,
                 vec![
-                    Span::Text("Hardware-bound grant stored for ".into()),
+                    Span::Text("Logged in as ".into()),
                     Span::Name(format!("~{account}")),
                 ],
-            ));
-            blocks.push(Block::Note(vec![Span::Text(
-                "Not verified with Launchpad, which would need a touch of your security key."
-                    .into(),
-            )]));
+            )),
+            (StatusCredentials::OAuth, None) | (StatusCredentials::HardwareToken, None) => {
+                auth_blocks.push(Block::Status(
+                    Level::Warning,
+                    vec![Span::Text(
+                        "Credentials found (could not verify with server)".into(),
+                    )],
+                ));
+            }
+            (StatusCredentials::None, _) => auth_blocks.push(Block::Status(
+                Level::Error,
+                vec![
+                    Span::Text("Not logged in. Run ".into()),
+                    Span::Command("lpcli login".into()),
+                    Span::Text(" to authenticate.".into()),
+                ],
+            )),
         }
-        (StatusCredentials::OAuth, Some(account)) => blocks.push(Block::Status(
-            Level::Ok,
-            vec![
-                Span::Text("Logged in as ".into()),
-                Span::Name(format!("~{account}")),
-            ],
-        )),
-        (StatusCredentials::OAuth, None) | (StatusCredentials::HardwareToken, None) => {
-            blocks.push(Block::Status(
-                Level::Warning,
-                vec![Span::Text(
-                    "Credentials found (could not verify with server)".into(),
-                )],
-            ));
-        }
-        (StatusCredentials::None, _) => blocks.push(Block::Status(
-            Level::Error,
-            vec![
-                Span::Text("Not logged in. Run ".into()),
-                Span::Command("lpcli login".into()),
-                Span::Text(" to authenticate.".into()),
-            ],
-        )),
     }
 
+    status_report_from_parts(
+        server,
+        auth_blocks,
+        credentials.key(),
+        account,
+        verified,
+        auth.hardware_error.as_deref(),
+    )
+}
+
+/// Build the `status` report when compiled without the `authentication` feature.
+#[cfg(not(feature = "authentication"))]
+fn anonymous_status_report(server: &status::ServerStatus) -> Report {
+    let auth_blocks = vec![
+        Block::Heading("Authentication".into()),
+        Block::Note(vec![Span::Text(
+            "Built without the `authentication` feature (anonymous public reads only).".into(),
+        )]),
+    ];
+    status_report_from_parts(server, auth_blocks, "none", None, false, None)
+}
+
+fn status_report_from_parts(
+    server: &status::ServerStatus,
+    mut blocks: Vec<Block>,
+    credentials: &'static str,
+    account: Option<String>,
+    verified: bool,
+    auth_error: Option<&str>,
+) -> Report {
     blocks.push(Block::Break);
     blocks.push(Block::Heading("Launchpad API Server".into()));
     if server.reachable {
@@ -3320,13 +3784,17 @@ fn status_report(server: &status::ServerStatus, auth: &status::AuthStatus) -> Re
         }
     }
 
+    let mut auth_json = serde_json::json!({
+        "credentials": credentials,
+        "account": account,
+        "verified": verified,
+    });
+    if let Some(error) = auth_error {
+        auth_json["error"] = serde_json::json!(error);
+    }
     let json = serde_json::json!({
         "lpcli": {
-            "authentication": {
-                "credentials": credentials.key(),
-                "account": account,
-                "verified": verified,
-            },
+            "authentication": auth_json,
             "server": {
                 "reachable": server.reachable,
                 "http_status": server.http_status,
@@ -3350,7 +3818,7 @@ fn status_report(server: &status::ServerStatus, auth: &status::AuthStatus) -> Re
         .map(column)
         .collect(),
         rows: vec![vec![
-            Some(credentials.key().to_string()),
+            Some(credentials.to_string()),
             account,
             Some(verified.to_string()),
             Some(server.reachable.to_string()),
@@ -3375,6 +3843,7 @@ fn status_report(server: &status::ServerStatus, auth: &status::AuthStatus) -> Re
 enum ReadAuthPolicy {
     Anonymous,
 
+    #[cfg(feature = "authentication")]
     Authenticated,
 }
 
@@ -3410,9 +3879,13 @@ fn supports_public_reads(command: &Command) -> bool {
             | Command::Git(_)
             | Command::Spec(_)
             | Command::Question(_)
+            | Command::Webhook(WebhookCommand::List { .. } | WebhookCommand::Deliveries { .. })
             | Command::Translation(_)
             | Command::Snap(
-                SnapCommand::Show { .. } | SnapCommand::Find { .. } | SnapCommand::Builds { .. }
+                SnapCommand::Show { .. }
+                    | SnapCommand::Find { .. }
+                    | SnapCommand::Builds { .. }
+                    | SnapCommand::CompletedBuilds { .. }
             )
             | Command::Queue(
                 QueueCommand::Search { .. }
@@ -3422,6 +3895,7 @@ fn supports_public_reads(command: &Command) -> bool {
     )
 }
 
+#[cfg(feature = "authentication")]
 fn is_ubuntu_primary_queue_archive(distro: &str, archive: Option<&str>) -> bool {
     if !distro.eq_ignore_ascii_case("ubuntu") {
         return false;
@@ -3438,6 +3912,7 @@ fn is_ubuntu_primary_queue_archive(distro: &str, archive: Option<&str>) -> bool 
         || trimmed == "https://api.launchpad.net/devel/ubuntu/+archive/primary"
 }
 
+#[cfg(feature = "authentication")]
 fn read_auth_policy(command: &Command, authenticated: bool, public: bool) -> ReadAuthPolicy {
     use ReadAuthPolicy::{Anonymous, Authenticated};
     if !supports_public_reads(command) || authenticated {
@@ -3511,20 +3986,39 @@ fn read_auth_policy(command: &Command, authenticated: bool, public: bool) -> Rea
     }
 }
 
+#[cfg(not(feature = "authentication"))]
+fn read_auth_policy(_command: &Command, _authenticated: bool, _public: bool) -> ReadAuthPolicy {
+    ReadAuthPolicy::Anonymous
+}
+
 fn read_client(
     policy: ReadAuthPolicy,
     cache_timeout: std::time::Duration,
 ) -> lpcli::error::Result<LaunchpadClient> {
-    read_client_with_auth(policy, || authenticated_client(cache_timeout))
+    #[cfg(feature = "authentication")]
+    {
+        read_client_with_auth(policy, || authenticated_client(cache_timeout))
+    }
+    #[cfg(not(feature = "authentication"))]
+    {
+        let _ = (policy, cache_timeout);
+        Ok(LaunchpadClient::anonymous())
+    }
 }
 
+#[cfg_attr(not(feature = "authentication"), allow(dead_code))]
 fn read_client_with_auth(
     policy: ReadAuthPolicy,
     authenticate: impl FnOnce() -> lpcli::error::Result<LaunchpadClient>,
 ) -> lpcli::error::Result<LaunchpadClient> {
     match policy {
+        #[cfg(feature = "authentication")]
         ReadAuthPolicy::Authenticated => authenticate(),
-        ReadAuthPolicy::Anonymous => Ok(LaunchpadClient::new(None)),
+        ReadAuthPolicy::Anonymous => {
+            #[cfg(not(feature = "authentication"))]
+            let _ = authenticate;
+            Ok(LaunchpadClient::anonymous())
+        }
     }
 }
 
@@ -3543,8 +4037,13 @@ async fn download_public_files_with_progress(
     output_dir: &std::path::Path,
     progress: download::ProgressMode,
 ) -> lpcli::error::Result<Vec<download::DownloadOutcome>> {
-    download::download_files_with_progress(&LaunchpadClient::new(None), urls, output_dir, progress)
-        .await
+    download::download_files_with_progress(
+        &LaunchpadClient::anonymous(),
+        urls,
+        output_dir,
+        progress,
+    )
+    .await
 }
 
 fn hardware_token_cache_timeout(settings: &config::AppConfig) -> std::time::Duration {
@@ -3560,6 +4059,7 @@ fn hardware_token_cache_timeout(settings: &config::AppConfig) -> std::time::Dura
 /// Returns `LpError::NotAuthenticated` if no credentials are found, or the
 /// underlying error (e.g. `LpError::Config`) if the file exists but cannot
 /// be read or parsed.
+#[cfg(feature = "authentication")]
 fn authenticated_client(
     cache_timeout: std::time::Duration,
 ) -> lpcli::error::Result<LaunchpadClient> {
@@ -3582,6 +4082,7 @@ fn authenticated_client(
 
 /// Load only the classic OAuth session from the keyring or legacy file.
 /// This never reads, replaces or deletes a stored hardware-bound grant.
+#[cfg(feature = "authentication")]
 fn classic_authenticated_client() -> lpcli::error::Result<LaunchpadClient> {
     let creds = auth::load_credentials()?;
     Ok(LaunchpadClient::new(Some(creds)))
@@ -3589,6 +4090,7 @@ fn classic_authenticated_client() -> lpcli::error::Result<LaunchpadClient> {
 
 /// The USB security key, prompting on the terminal unless `--no-input` is in
 /// effect. Touch notices are written to stderr either way.
+#[cfg(feature = "authentication")]
 fn usb_authenticator() -> Arc<dyn Authenticator> {
     Arc::new(UsbAuthenticator::new(security_key_interaction(
         prompts_disabled(),
@@ -3632,9 +4134,10 @@ fn supports_json_output(command: &Command) -> bool {
         | Command::Translation(_) => read_domain_supports_json(command),
         Command::Git(command) => git_supports_json(command),
         Command::Queue(command) => queue_supports_json(command),
-        Command::Webhook(_) | Command::Snap(_) | Command::AccessToken(_) => {
-            webhook_snap_token_supports_json(command)
-        }
+        Command::Webhook(_) | Command::Snap(_) => webhook_snap_token_supports_json(command),
+        #[cfg(feature = "authentication")]
+        Command::AccessToken(_) => webhook_snap_token_supports_json(command),
+        #[cfg(feature = "authentication")]
         Command::Login(_) | Command::Logout(_) | Command::HardwareToken(_) => {
             identity_supports_json(command)
         }
@@ -3656,9 +4159,10 @@ fn supports_tsv_output(command: &Command) -> bool {
         | Command::Translation(_) => read_domain_supports_tsv(command),
         Command::Git(command) => git_supports_tsv(command),
         Command::Queue(command) => queue_supports_tsv(command),
-        Command::Webhook(_) | Command::Snap(_) | Command::AccessToken(_) => {
-            webhook_snap_token_supports_tsv(command)
-        }
+        Command::Webhook(_) | Command::Snap(_) => webhook_snap_token_supports_tsv(command),
+        #[cfg(feature = "authentication")]
+        Command::AccessToken(_) => webhook_snap_token_supports_tsv(command),
+        #[cfg(feature = "authentication")]
         Command::Login(_) | Command::Logout(_) | Command::HardwareToken(_) => {
             identity_supports_tsv(command)
         }
@@ -3667,26 +4171,34 @@ fn supports_tsv_output(command: &Command) -> bool {
 }
 
 fn is_mutation(command: &Command) -> bool {
-    !supports_public_reads(command)
-        && !matches!(
-            command,
-            Command::Status
-                | Command::Schema
-                | Command::Skills
-                | Command::Login(_)
-                | Command::Logout(_)
-                | Command::HardwareToken(
-                    HardwareTokenCommand::Keys
-                        | HardwareTokenCommand::Show
-                        | HardwareTokenCommand::ClearCache
-                )
-                | Command::Webhook(WebhookCommand::List { .. } | WebhookCommand::Deliveries { .. })
-                | Command::AccessToken(
-                    AccessTokenCommand::List { .. } | AccessTokenCommand::ListGit { .. }
-                )
-        )
+    #[cfg(feature = "authentication")]
+    {
+        !supports_public_reads(command)
+            && !matches!(
+                command,
+                Command::Status
+                    | Command::Schema
+                    | Command::Skills
+                    | Command::Login(_)
+                    | Command::Logout(_)
+                    | Command::HardwareToken(
+                        HardwareTokenCommand::Keys
+                            | HardwareTokenCommand::Show
+                            | HardwareTokenCommand::ClearCache
+                    )
+                    | Command::AccessToken(
+                        AccessTokenCommand::List { .. } | AccessTokenCommand::ListGit { .. }
+                    )
+            )
+    }
+    #[cfg(not(feature = "authentication"))]
+    {
+        let _ = command;
+        false
+    }
 }
 
+#[cfg(feature = "authentication")]
 fn requires_prompt(command: &Command) -> bool {
     matches!(
         command,

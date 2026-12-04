@@ -3,6 +3,7 @@
 
 use super::*;
 
+#[cfg(feature = "authentication")]
 mod documentation_examples {
     use super::*;
 
@@ -412,6 +413,7 @@ mod documentation_examples {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn cli_hardware_clear_cache_parses_without_credentials_or_token_arguments() {
     for args in [
@@ -437,6 +439,7 @@ fn cli_hardware_clear_cache_parses_without_credentials_or_token_arguments() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn cli_hardware_clear_cache_help_distinguishes_clearing_from_revoking() {
     let help = Cli::try_parse_from(["lpcli", "hardware-token", "clear-cache", "--help"])
@@ -446,6 +449,7 @@ fn cli_hardware_clear_cache_help_distinguishes_clearing_from_revoking() {
     assert!(help.contains("without deleting the grant or revoking anything"));
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn clear_cache_dispatch_skips_malformed_config_and_propagates_clear_failure() {
     use lpcli::error::LpError;
@@ -485,6 +489,7 @@ async fn clear_cache_dispatch_skips_malformed_config_and_propagates_clear_failur
     }
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn other_commands_still_require_valid_config_before_dispatch() {
     let cli = Cli::try_parse_from(["lpcli", "hardware-token", "show"]).unwrap();
@@ -643,6 +648,7 @@ mod runtime_errors {
         }
     }
 
+    #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn dispatch_errors_preserve_resolved_config_plain_and_accessibility() {
         for accessible in [false, true] {
@@ -683,6 +689,7 @@ mod runtime_errors {
         }
     }
 
+    #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn clear_cache_errors_preserve_plain_and_bypass_invalid_env_and_config() {
         let cli = cli(&[
@@ -720,6 +727,7 @@ mod runtime_errors {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn expiry_parser_accepts_dates_and_rfc3339_offsets_as_instants() {
     for (input, expected) in [
@@ -794,9 +802,10 @@ fn hardware_cache_config_is_converted_without_overriding_zero() {
 
 fn parsed_read_policy(args: &[&str]) -> ReadAuthPolicy {
     let cli = Cli::try_parse_from(args).unwrap();
-    read_auth_policy(&cli.command, cli.authenticated, cli.public)
+    read_auth_policy(&cli.command, cli_authenticated(&cli), cli.public)
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn direct_reads_use_auth_by_default_and_support_explicit_public() {
     for args in [
@@ -834,6 +843,7 @@ fn direct_reads_use_auth_by_default_and_support_explicit_public() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn private_inclusive_collections_and_identity_require_auth() {
     for args in [
@@ -886,10 +896,21 @@ fn private_inclusive_collections_and_identity_require_auth() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn mutations_never_use_anonymous_fallback() {
     for args in [
         vec!["bug", "add-comment", "--bug-id", "59", "--message", "test"],
+        vec![
+            "bug",
+            "edit-comment",
+            "--bug-id",
+            "59",
+            "--comment-index",
+            "1",
+            "--message",
+            "test",
+        ],
         vec![
             "bug",
             "delete-comment",
@@ -927,6 +948,7 @@ fn mutations_never_use_anonymous_fallback() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn public_distribution_reads_do_not_require_auth() {
     for args in [
@@ -965,11 +987,26 @@ async fn isolated_mock_server() -> mockito::Server {
     mockito::Server::new_with_opts_async(mockito::ServerOpts::default()).await
 }
 
+#[cfg(feature = "authentication")]
 fn mock_read_client(server: &mockito::Server, signed: bool) -> LaunchpadClient {
-    LaunchpadClient::new(signed.then(|| auth::Credentials::new("lpcli", "test-token", "secret")))
+    if signed {
+        LaunchpadClient::new(Some(auth::Credentials::new(
+            "lpcli",
+            "test-token",
+            "secret",
+        )))
         .with_base_url(server.url())
+    } else {
+        LaunchpadClient::anonymous().with_base_url(server.url())
+    }
 }
 
+#[cfg(not(feature = "authentication"))]
+fn mock_read_client(server: &mockito::Server, _signed: bool) -> LaunchpadClient {
+    LaunchpadClient::anonymous().with_base_url(server.url())
+}
+
+#[cfg(feature = "authentication")]
 #[test]
 fn public_mode_conflicts_with_auth_and_rejects_mutations_and_identity() {
     assert!(
@@ -1135,6 +1172,7 @@ fn public_mode_conflicts_with_auth_and_rejects_mutations_and_identity() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn private_direct_reads_never_downgrade_missing_or_failed_credentials() {
     use lpcli::error::LpError;
@@ -1167,6 +1205,7 @@ fn private_direct_reads_never_downgrade_missing_or_failed_credentials() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn private_capable_metadata_is_signed_from_the_first_request() {
     for authenticated in [false, true] {
@@ -1270,6 +1309,7 @@ async fn failed_page_exposes_no_partial_data_and_is_not_replayed() {
     attachments.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn optional_url_enrichment_is_tolerant_and_off_origin_unsigned() {
     let mut api = mockito::Server::new_async().await;
@@ -1311,6 +1351,7 @@ async fn optional_url_enrichment_is_tolerant_and_off_origin_unsigned() {
     external.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn metadata_auth_is_not_sent_to_transfers_or_redirected_hosts() {
     let mut api = mockito::Server::new_async().await;
@@ -1420,7 +1461,7 @@ async fn queue_info_targets_the_resolved_archive() {
 
 #[test]
 fn queue_ppa_references_parse_and_resolve() {
-    let client = LaunchpadClient::new(None).with_base_url("https://api.example.test/devel");
+    let client = LaunchpadClient::anonymous().with_base_url("https://api.example.test/devel");
     let base = "https://api.example.test/devel";
     let ppa = parse_ppa_ref("my-username/my-ppa").unwrap();
     assert_eq!(ppa.label(), "~my-username/my-ppa");
@@ -1499,7 +1540,7 @@ fn queue_ppa_reference_rejects_invalid_owner_or_name() {
 
 #[test]
 fn queue_commands_accept_archive_and_ppa_flags() {
-    for args in [
+    let good_cases = [
         vec![
             "lpcli",
             "queue",
@@ -1535,6 +1576,7 @@ fn queue_commands_accept_archive_and_ppa_flags() {
             "--ppa",
             "owner/test",
         ],
+        #[cfg(feature = "authentication")]
         vec![
             "lpcli",
             "queue",
@@ -1546,6 +1588,7 @@ fn queue_commands_accept_archive_and_ppa_flags() {
             "--ppa",
             "owner/test",
         ],
+        #[cfg(feature = "authentication")]
         vec![
             "lpcli",
             "queue",
@@ -1557,11 +1600,12 @@ fn queue_commands_accept_archive_and_ppa_flags() {
             "--ppa",
             "owner/test",
         ],
-    ] {
+    ];
+    for args in good_cases {
         Cli::try_parse_from(&args).unwrap_or_else(|error| panic!("{args:?}: {error}"));
     }
 
-    for args in [
+    let bad_cases = [
         vec![
             "lpcli",
             "queue",
@@ -1574,6 +1618,10 @@ fn queue_commands_accept_archive_and_ppa_flags() {
             "owner/test",
         ],
         vec![
+            "lpcli", "queue", "search", "--status", "New", "--ppa", "owner",
+        ],
+        #[cfg(feature = "authentication")]
+        vec![
             "lpcli",
             "queue",
             "accept",
@@ -1586,10 +1634,8 @@ fn queue_commands_accept_archive_and_ppa_flags() {
             "--ppa",
             "owner/test",
         ],
-        vec![
-            "lpcli", "queue", "search", "--status", "New", "--ppa", "owner",
-        ],
-    ] {
+    ];
+    for args in bad_cases {
         assert!(Cli::try_parse_from(&args).is_err(), "{args:?}");
     }
 }
@@ -1607,6 +1653,7 @@ fn queue_upload_body(server: &mockito::Server) -> String {
     .to_string()
 }
 
+#[cfg(feature = "authentication")]
 fn queue_upload_query(archive: &QueueArchive, status: &str) -> mockito::Matcher {
     mockito::Matcher::AllOf(vec![
         mockito::Matcher::UrlEncoded("ws.op".into(), "getPackageUploads".into()),
@@ -1699,6 +1746,7 @@ async fn queue_search_reports_permission_errors_with_archive() {
     uploads.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn queue_accept_targets_ppa_archive() {
     let mut server = mockito::Server::new_async().await;
@@ -1739,6 +1787,7 @@ async fn queue_accept_targets_ppa_archive() {
     accept.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn queue_reject_targets_ppa_archive_and_sends_comment() {
     let mut server = mockito::Server::new_async().await;
@@ -1780,6 +1829,7 @@ async fn queue_reject_targets_ppa_archive_and_sends_comment() {
     reject.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn queue_mutations_report_permission_errors_with_archive() {
     for (action, status) in [("accept", 403u16), ("reject", 401u16)] {
@@ -1842,6 +1892,7 @@ async fn queue_mutations_report_permission_errors_with_archive() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn cli_hardware_registration_can_use_classic_credentials() {
     for classic in [false, true] {
@@ -1868,6 +1919,7 @@ fn cli_hardware_registration_can_use_classic_credentials() {
 // -----------------------------------------------------------------------
 
 /// Build a minimal `BugTask` whose only meaningful field is `target_link`.
+#[cfg(feature = "authentication")]
 fn make_task(target_link: &str) -> bugs::BugTask {
     bugs::BugTask {
         self_link: Some(format!(
@@ -1887,6 +1939,7 @@ fn make_task(target_link: &str) -> bugs::BugTask {
 
 /// A representative set of tasks covering several targets, series, and
 /// also series-less rows (distribution-level and upstream project tasks).
+#[cfg(feature = "authentication")]
 fn sample_tasks() -> Vec<bugs::BugTask> {
     vec![
         // rust-alacritty: noble and jammy only
@@ -1904,6 +1957,7 @@ fn sample_tasks() -> Vec<bugs::BugTask> {
 
 /// Extract the target_link strings from a slice of task references so that
 /// test assertions stay readable.
+#[cfg(feature = "authentication")]
 fn target_links<'a>(tasks: &'a [&'a bugs::BugTask]) -> Vec<&'a str> {
     tasks
         .iter()
@@ -1915,11 +1969,13 @@ fn target_links<'a>(tasks: &'a [&'a bugs::BugTask]) -> Vec<&'a str> {
 // parse_comma_separated
 // -----------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 #[test]
 fn parse_comma_separated_single() {
     assert_eq!(parse_comma_separated("noble"), vec!["noble"]);
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn parse_comma_separated_two() {
     assert_eq!(
@@ -1928,6 +1984,7 @@ fn parse_comma_separated_two() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn parse_comma_separated_trims_whitespace() {
     assert_eq!(
@@ -1936,6 +1993,7 @@ fn parse_comma_separated_trims_whitespace() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn parse_comma_separated_ignores_empty_segments() {
     assert_eq!(
@@ -1963,6 +2021,7 @@ fn validate_ubuntu_series_rejects_unknown_series() {
     assert!(err.contains("noble"), "err: {err}");
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn validate_ubuntu_series_list_trims_and_skips_empty_entries() {
     assert!(validate_ubuntu_series_list("  noble  ,, jammy , ").is_ok());
@@ -2128,7 +2187,7 @@ fn resolve_ppa_args_supports_both_conventions_and_rejects_ambiguous() {
 
 #[test]
 fn package_build_subcommands_validation_policy_and_no_input() {
-    for bad in [
+    let bad = [
         &["lpcli", "package", "build", "show"][..],
         &["lpcli", "package", "build", "show", "--build-id", "0"][..],
         &[
@@ -2192,7 +2251,19 @@ fn package_build_subcommands_validation_policy_and_no_input() {
             "--state",
             "failed",
         ][..],
+        // TSV is not supported for single/logs/retry.
+        &[
+            "lpcli",
+            "--format",
+            "tsv",
+            "package",
+            "build",
+            "show",
+            "--build-id",
+            "42",
+        ][..],
         // Bulk retry requires explicit --state.
+        #[cfg(feature = "authentication")]
         &[
             "lpcli",
             "package",
@@ -2204,6 +2275,7 @@ fn package_build_subcommands_validation_policy_and_no_input() {
             "noble",
         ][..],
         // Bulk retry without --yes / --dry-run rejects --no-input.
+        #[cfg(feature = "authentication")]
         &[
             "lpcli",
             "--no-input",
@@ -2216,6 +2288,7 @@ fn package_build_subcommands_validation_policy_and_no_input() {
             "failed",
         ][..],
         // Mutations forbid --public.
+        #[cfg(feature = "authentication")]
         &[
             "lpcli",
             "--public",
@@ -2226,6 +2299,7 @@ fn package_build_subcommands_validation_policy_and_no_input() {
             "42",
         ][..],
         // --save-logs must not be empty.
+        #[cfg(feature = "authentication")]
         &[
             "lpcli",
             "package",
@@ -2236,18 +2310,8 @@ fn package_build_subcommands_validation_policy_and_no_input() {
             "--save-logs",
             "  ",
         ][..],
-        // TSV is not supported for single/logs/retry.
-        &[
-            "lpcli",
-            "--format",
-            "tsv",
-            "package",
-            "build",
-            "show",
-            "--build-id",
-            "42",
-        ][..],
-    ] {
+    ];
+    for bad in bad {
         let result = Cli::try_parse_from(bad).and_then(|cli| validate_cli(&cli));
         assert!(result.is_err(), "expected validation failure for {bad:?}");
     }
@@ -2266,7 +2330,7 @@ fn package_build_subcommands_validation_policy_and_no_input() {
     .to_string();
     assert!(!creds_url_err.contains("supersecretpw"), "{creds_url_err}");
 
-    for good in [
+    let good = [
         &[
             "lpcli",
             "--public",
@@ -2290,6 +2354,7 @@ fn package_build_subcommands_validation_policy_and_no_input() {
             "./logs",
             "--include-upload-logs",
         ][..],
+        #[cfg(feature = "authentication")]
         &[
             "lpcli",
             "--no-input",
@@ -2300,6 +2365,7 @@ fn package_build_subcommands_validation_policy_and_no_input() {
             "42",
             "--quiet",
         ][..],
+        #[cfg(feature = "authentication")]
         &[
             "lpcli",
             "--no-input",
@@ -2312,6 +2378,7 @@ fn package_build_subcommands_validation_policy_and_no_input() {
             "failed",
             "--dry-run",
         ][..],
+        #[cfg(feature = "authentication")]
         &[
             "lpcli",
             "--no-input",
@@ -2327,7 +2394,8 @@ fn package_build_subcommands_validation_policy_and_no_input() {
             "--yes",
             "--quiet",
         ][..],
-    ] {
+    ];
+    for good in good {
         let cli = Cli::try_parse_from(good).unwrap_or_else(|e| panic!("{good:?}: {e}"));
         validate_cli(&cli).unwrap_or_else(|e| panic!("{good:?}: {e}"));
     }
@@ -2338,30 +2406,33 @@ fn package_build_subcommands_validation_policy_and_no_input() {
         ReadAuthPolicy::Anonymous
     );
     assert_eq!(
-        parsed_read_policy(&[
-            "lpcli",
-            "package",
-            "build",
-            "show",
-            "--build-id",
-            "42",
-            "--ppa",
-            "jdoe/myppa"
-        ]),
-        ReadAuthPolicy::Authenticated
-    );
-    assert_eq!(
         parsed_read_policy(&["lpcli", "package", "build", "logs", "--series", "noble"]),
         ReadAuthPolicy::Anonymous
     );
-    assert_eq!(
-        parsed_read_policy(&["lpcli", "package", "build", "logs", "--ppa", "jdoe/myppa"]),
-        ReadAuthPolicy::Authenticated
-    );
-    assert_eq!(
-        parsed_read_policy(&["lpcli", "package", "build", "retry", "--build-id", "42",]),
-        ReadAuthPolicy::Authenticated
-    );
+    #[cfg(feature = "authentication")]
+    {
+        assert_eq!(
+            parsed_read_policy(&[
+                "lpcli",
+                "package",
+                "build",
+                "show",
+                "--build-id",
+                "42",
+                "--ppa",
+                "jdoe/myppa"
+            ]),
+            ReadAuthPolicy::Authenticated
+        );
+        assert_eq!(
+            parsed_read_policy(&["lpcli", "package", "build", "logs", "--ppa", "jdoe/myppa"]),
+            ReadAuthPolicy::Authenticated
+        );
+        assert_eq!(
+            parsed_read_policy(&["lpcli", "package", "build", "retry", "--build-id", "42"]),
+            ReadAuthPolicy::Authenticated
+        );
+    }
 }
 
 #[test]
@@ -2381,7 +2452,7 @@ fn cli_queue_search_accepts_lowercase_status() {
 
 #[test]
 fn cli_queue_commands_normalise_status() {
-    for subcommand in ["download", "info", "accept", "reject"] {
+    for subcommand in ["download", "info"] {
         let cli = Cli::try_parse_from([
             "lpcli",
             "queue",
@@ -2396,10 +2467,29 @@ fn cli_queue_commands_normalise_status() {
         .unwrap();
         let status = match cli.command {
             Command::Queue(
-                QueueCommand::Download { status, .. }
-                | QueueCommand::Info { status, .. }
-                | QueueCommand::Accept { status, .. }
-                | QueueCommand::Reject { status, .. },
+                QueueCommand::Download { status, .. } | QueueCommand::Info { status, .. },
+            ) => status,
+            other => panic!("unexpected command: {other:?}"),
+        };
+        assert_eq!(status, "Unapproved", "subcommand: {subcommand}");
+    }
+    #[cfg(feature = "authentication")]
+    for subcommand in ["accept", "reject"] {
+        let cli = Cli::try_parse_from([
+            "lpcli",
+            "queue",
+            subcommand,
+            "--name",
+            "curl",
+            "--status",
+            "unapproved",
+            "--arch",
+            "source",
+        ])
+        .unwrap();
+        let status = match cli.command {
+            Command::Queue(
+                QueueCommand::Accept { status, .. } | QueueCommand::Reject { status, .. },
             ) => status,
             other => panic!("unexpected command: {other:?}"),
         };
@@ -2407,6 +2497,7 @@ fn cli_queue_commands_normalise_status() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn cli_queue_accept_and_reject_default_to_new() {
     for subcommand in ["accept", "reject"] {
@@ -2519,6 +2610,7 @@ fn canonical_series_preserves_non_ubuntu_series() {
     assert_eq!(canonical_series("debian", "Noble Numbat"), "Noble Numbat");
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn canonical_series_list_normalises_ubuntu_series() {
     assert_eq!(
@@ -2531,6 +2623,7 @@ fn canonical_series_list_normalises_ubuntu_series() {
     );
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn canonical_bug_series_normalises_ubuntu_target() {
     let (series, many) = canonical_bug_series(
@@ -2542,6 +2635,7 @@ fn canonical_bug_series_normalises_ubuntu_target() {
     assert_eq!(many.as_deref(), Some("noble, jammy"));
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn canonical_bug_series_preserves_non_ubuntu_target() {
     let (series, many) = canonical_bug_series(
@@ -2623,6 +2717,7 @@ fn package_changelog_cli_parsing_validation_and_auth_policy() {
         ]),
         ReadAuthPolicy::Anonymous
     );
+    #[cfg(feature = "authentication")]
     assert_eq!(
         parsed_read_policy(&[
             "lpcli",
@@ -2698,6 +2793,7 @@ fn package_changelog_cli_parsing_validation_and_auth_policy() {
     ])
     .unwrap();
     validate_cli(&cli_ppa).unwrap();
+    #[cfg(feature = "authentication")]
     assert_eq!(
         parsed_read_policy(&[
             "lpcli",
@@ -2811,496 +2907,504 @@ fn validate_cli_allows_non_ubuntu_series_for_queue() {
     assert!(validate_cli(&cli).is_ok());
 }
 
-#[test]
-fn validate_cli_rejects_invalid_ubuntu_series_for_add_task() {
-    let cli = Cli::try_parse_from([
-        "lpcli",
-        "bug",
-        "add-task",
-        "--bug-id",
-        "1",
-        "--series",
-        "not-a-series",
-    ])
-    .unwrap();
-    assert!(validate_cli(&cli).is_err());
-}
+#[cfg(feature = "authentication")]
+mod bug_task_filter_tests {
+    use super::*;
 
-#[test]
-fn validate_cli_allows_full_series_names_for_add_task() {
-    let cli = Cli::try_parse_from([
-        "lpcli",
-        "bug",
-        "add-task",
-        "--bug-id",
-        "1",
-        "--series",
-        "Noble Numbat",
-    ])
-    .unwrap();
-    assert!(validate_cli(&cli).is_ok());
-}
+    #[test]
+    fn validate_cli_rejects_invalid_ubuntu_series_for_add_task() {
+        let cli = Cli::try_parse_from([
+            "lpcli",
+            "bug",
+            "add-task",
+            "--bug-id",
+            "1",
+            "--series",
+            "not-a-series",
+        ])
+        .unwrap();
+        assert!(validate_cli(&cli).is_err());
+    }
 
-#[test]
-fn validate_cli_allows_non_ubuntu_series_for_add_task() {
-    let cli = Cli::try_parse_from([
-        "lpcli", "bug", "add-task", "--bug-id", "1", "--target", "debian", "--series", "bookworm",
-    ])
-    .unwrap();
-    assert!(validate_cli(&cli).is_ok());
-}
+    #[test]
+    fn validate_cli_allows_full_series_names_for_add_task() {
+        let cli = Cli::try_parse_from([
+            "lpcli",
+            "bug",
+            "add-task",
+            "--bug-id",
+            "1",
+            "--series",
+            "Noble Numbat",
+        ])
+        .unwrap();
+        assert!(validate_cli(&cli).is_ok());
+    }
 
-#[test]
-fn validate_cli_rejects_invalid_ubuntu_series_for_link_remote() {
-    let cli = Cli::try_parse_from([
-        "lpcli",
-        "bug",
-        "link-remote",
-        "--bug-id",
-        "1",
-        "--bug-tracker",
-        "debbugs",
-        "--remote-bug",
-        "1",
-        "--target",
-        "ubuntu",
-        "--series",
-        "not-a-series",
-    ])
-    .unwrap();
-    assert!(validate_cli(&cli).is_err());
-}
+    #[test]
+    fn validate_cli_allows_non_ubuntu_series_for_add_task() {
+        let cli = Cli::try_parse_from([
+            "lpcli", "bug", "add-task", "--bug-id", "1", "--target", "debian", "--series",
+            "bookworm",
+        ])
+        .unwrap();
+        assert!(validate_cli(&cli).is_ok());
+    }
 
-#[test]
-fn validate_cli_allows_full_series_names_for_link_remote() {
-    let cli = Cli::try_parse_from([
-        "lpcli",
-        "bug",
-        "link-remote",
-        "--bug-id",
-        "1",
-        "--bug-tracker",
-        "debbugs",
-        "--remote-bug",
-        "1",
-        "--target",
-        "ubuntu",
-        "--series",
-        "Noble Numbat",
-    ])
-    .unwrap();
-    assert!(validate_cli(&cli).is_ok());
-}
+    #[test]
+    fn validate_cli_rejects_invalid_ubuntu_series_for_link_remote() {
+        let cli = Cli::try_parse_from([
+            "lpcli",
+            "bug",
+            "link-remote",
+            "--bug-id",
+            "1",
+            "--bug-tracker",
+            "debbugs",
+            "--remote-bug",
+            "1",
+            "--target",
+            "ubuntu",
+            "--series",
+            "not-a-series",
+        ])
+        .unwrap();
+        assert!(validate_cli(&cli).is_err());
+    }
 
-#[test]
-fn validate_cli_allows_non_ubuntu_series_for_link_remote() {
-    let cli = Cli::try_parse_from([
-        "lpcli",
-        "bug",
-        "link-remote",
-        "--bug-id",
-        "1",
-        "--bug-tracker",
-        "debbugs",
-        "--remote-bug",
-        "1",
-        "--target",
-        "debian",
-        "--series",
-        "bookworm",
-    ])
-    .unwrap();
-    assert!(validate_cli(&cli).is_ok());
-}
+    #[test]
+    fn validate_cli_allows_full_series_names_for_link_remote() {
+        let cli = Cli::try_parse_from([
+            "lpcli",
+            "bug",
+            "link-remote",
+            "--bug-id",
+            "1",
+            "--bug-tracker",
+            "debbugs",
+            "--remote-bug",
+            "1",
+            "--target",
+            "ubuntu",
+            "--series",
+            "Noble Numbat",
+        ])
+        .unwrap();
+        assert!(validate_cli(&cli).is_ok());
+    }
 
-#[test]
-fn validate_cli_does_not_validate_ambiguous_bug_series() {
-    // The target is a package name, so the series could belong to any
-    // distribution. Validation is intentionally skipped here.
-    let cli = Cli::try_parse_from([
-        "lpcli",
-        "bug",
-        "set-status",
-        "--bug-id",
-        "1",
-        "--target",
-        "curl",
-        "--series",
-        "bookworm",
-        "--status",
-        "new",
-    ])
-    .unwrap();
-    assert!(validate_cli(&cli).is_ok());
-}
+    #[test]
+    fn validate_cli_allows_non_ubuntu_series_for_link_remote() {
+        let cli = Cli::try_parse_from([
+            "lpcli",
+            "bug",
+            "link-remote",
+            "--bug-id",
+            "1",
+            "--bug-tracker",
+            "debbugs",
+            "--remote-bug",
+            "1",
+            "--target",
+            "debian",
+            "--series",
+            "bookworm",
+        ])
+        .unwrap();
+        assert!(validate_cli(&cli).is_ok());
+    }
 
-// -----------------------------------------------------------------------
-// TargetFilter::from_args
-// -----------------------------------------------------------------------
+    #[test]
+    fn validate_cli_does_not_validate_ambiguous_bug_series() {
+        // The target is a package name, so the series could belong to any
+        // distribution. Validation is intentionally skipped here.
+        let cli = Cli::try_parse_from([
+            "lpcli",
+            "bug",
+            "set-status",
+            "--bug-id",
+            "1",
+            "--target",
+            "curl",
+            "--series",
+            "bookworm",
+            "--status",
+            "new",
+        ])
+        .unwrap();
+        assert!(validate_cli(&cli).is_ok());
+    }
 
-#[test]
-fn target_filter_from_all_targets_flag() {
-    let f = TargetFilter::from_args(None, None, true);
-    assert_eq!(f, TargetFilter::All);
-}
+    // -----------------------------------------------------------------------
+    // TargetFilter::from_args
+    // -----------------------------------------------------------------------
 
-#[test]
-fn target_filter_from_many_targets() {
-    let f = TargetFilter::from_args(None, Some("rust-alacritty, rust-eza".into()), false);
-    assert_eq!(
-        f,
-        TargetFilter::Many(vec!["rust-alacritty".into(), "rust-eza".into()])
-    );
-}
+    #[test]
+    fn target_filter_from_all_targets_flag() {
+        let f = TargetFilter::from_args(None, None, true);
+        assert_eq!(f, TargetFilter::All);
+    }
 
-#[test]
-fn target_filter_from_single_target() {
-    let f = TargetFilter::from_args(Some("rust-alacritty".into()), None, false);
-    assert_eq!(f, TargetFilter::One("rust-alacritty".into()));
-}
-
-// -----------------------------------------------------------------------
-// SeriesFilter::from_args
-// -----------------------------------------------------------------------
-
-#[test]
-fn series_filter_from_all_series_flag() {
-    let f = SeriesFilter::from_args(None, None, true, false);
-    assert_eq!(f, SeriesFilter::All);
-}
-
-#[test]
-fn series_filter_from_many_series() {
-    let f = SeriesFilter::from_args(None, Some("noble, jammy".into()), false, false);
-    assert_eq!(f, SeriesFilter::Many(vec!["noble".into(), "jammy".into()]));
-}
-
-#[test]
-fn series_filter_from_single_series() {
-    let f = SeriesFilter::from_args(Some("noble".into()), None, false, false);
-    assert_eq!(f, SeriesFilter::One("noble".into()));
-}
-
-#[test]
-fn series_filter_from_no_series_flag() {
-    let f = SeriesFilter::from_args(None, None, false, true);
-    assert_eq!(f, SeriesFilter::NoSeries);
-}
-
-// -----------------------------------------------------------------------
-// collect_matching_tasks — successful combinations
-// -----------------------------------------------------------------------
-
-#[test]
-fn collect_one_target_one_series() {
-    let tasks = sample_tasks();
-    let result = collect_matching_tasks(
-        &tasks,
-        1,
-        &TargetFilter::One("rust-alacritty".into()),
-        &SeriesFilter::One("noble".into()),
-    )
-    .unwrap();
-    assert_eq!(result.len(), 1);
-    assert!(target_links(&result)[0].contains("noble/+source/rust-alacritty"));
-}
-
-#[test]
-fn collect_one_target_one_series_case_insensitive() {
-    let tasks = sample_tasks();
-    let result = collect_matching_tasks(
-        &tasks,
-        1,
-        &TargetFilter::One("Rust-Alacritty".into()),
-        &SeriesFilter::One("Noble".into()),
-    )
-    .unwrap();
-    assert_eq!(result.len(), 1);
-}
-
-#[test]
-fn collect_one_target_many_series() {
-    let tasks = sample_tasks();
-    let result = collect_matching_tasks(
-        &tasks,
-        1,
-        &TargetFilter::One("rust-alacritty".into()),
-        &SeriesFilter::Many(vec!["noble".into(), "jammy".into()]),
-    )
-    .unwrap();
-    assert_eq!(result.len(), 2);
-}
-
-#[test]
-fn collect_many_targets_one_series() {
-    let tasks = sample_tasks();
-    let result = collect_matching_tasks(
-        &tasks,
-        1,
-        &TargetFilter::Many(vec!["rust-alacritty".into(), "rust-eza".into()]),
-        &SeriesFilter::One("noble".into()),
-    )
-    .unwrap();
-    assert_eq!(result.len(), 2);
-}
-
-#[test]
-fn collect_many_targets_many_series() {
-    let tasks = sample_tasks();
-    // rust-alacritty × {noble, jammy} + rust-eza × {noble, jammy} = 4
-    let result = collect_matching_tasks(
-        &tasks,
-        1,
-        &TargetFilter::Many(vec!["rust-alacritty".into(), "rust-eza".into()]),
-        &SeriesFilter::Many(vec!["noble".into(), "jammy".into()]),
-    )
-    .unwrap();
-    assert_eq!(result.len(), 4);
-}
-
-#[test]
-fn collect_all_targets_one_series() {
-    let tasks = sample_tasks();
-    // noble has rust-alacritty and rust-eza → 2 tasks
-    let result = collect_matching_tasks(
-        &tasks,
-        1,
-        &TargetFilter::All,
-        &SeriesFilter::One("noble".into()),
-    )
-    .unwrap();
-    assert_eq!(result.len(), 2);
-}
-
-#[test]
-fn collect_one_target_all_series() {
-    let tasks = sample_tasks();
-    // rust-alacritty: noble, jammy (series-specific) + ubuntu/+source (series-less)
-    // + /rust-alacritty (project task, also series-less) = 4
-    let result = collect_matching_tasks(
-        &tasks,
-        1,
-        &TargetFilter::One("rust-alacritty".into()),
-        &SeriesFilter::All,
-    )
-    .unwrap();
-    assert_eq!(result.len(), 4);
-    let links = target_links(&result);
-    assert!(links.iter().any(|l| l.contains("noble")));
-    assert!(links.iter().any(|l| l.contains("jammy")));
-    assert!(
-        links
-            .iter()
-            .any(|l| l.contains("/ubuntu/+source/rust-alacritty"))
-    );
-    assert!(links.iter().any(|l| l.ends_with("/rust-alacritty")));
-}
-
-#[test]
-fn collect_all_targets_many_series() {
-    let tasks = sample_tasks();
-    // noble + jammy: rust-alacritty × 2 + rust-eza × 2 = 4
-    let result = collect_matching_tasks(
-        &tasks,
-        1,
-        &TargetFilter::All,
-        &SeriesFilter::Many(vec!["noble".into(), "jammy".into()]),
-    )
-    .unwrap();
-    assert_eq!(result.len(), 4);
-}
-
-#[test]
-fn collect_all_targets_all_series() {
-    let tasks = sample_tasks();
-    // Series-specific: noble/alacritty, jammy/alacritty, noble/eza, jammy/eza, focal/eza = 5
-    // Series-less: ubuntu/+source/rust-alacritty, /rust-alacritty = 2
-    // Total = 7
-    let result = collect_matching_tasks(&tasks, 1, &TargetFilter::All, &SeriesFilter::All).unwrap();
-    assert_eq!(result.len(), 7);
-}
-
-#[test]
-fn collect_many_targets_all_series() {
-    let tasks = sample_tasks();
-    // rust-eza: noble, jammy, focal = 3 (no series-less row)
-    // rust-alacritty: noble, jammy = 2 + ubuntu/+source (series-less) + /rust-alacritty = 4
-    // Total = 7
-    let result = collect_matching_tasks(
-        &tasks,
-        1,
-        &TargetFilter::Many(vec!["rust-alacritty".into(), "rust-eza".into()]),
-        &SeriesFilter::All,
-    )
-    .unwrap();
-    assert_eq!(result.len(), 7);
-}
-
-// -----------------------------------------------------------------------
-// collect_matching_tasks — error cases
-// -----------------------------------------------------------------------
-
-#[test]
-fn collect_invalid_single_target_returns_error() {
-    let tasks = sample_tasks();
-    let err = collect_matching_tasks(
-        &tasks,
-        42,
-        &TargetFilter::One("nonexistent-pkg".into()),
-        &SeriesFilter::One("noble".into()),
-    )
-    .unwrap_err();
-    let msg = err.to_string();
-    assert!(msg.contains("nonexistent-pkg"), "msg: {msg}");
-    assert!(msg.contains("42"), "msg: {msg}");
-    assert!(
-        msg.contains("rust-alacritty") || msg.contains("rust-eza"),
-        "msg: {msg}"
-    );
-}
-
-#[test]
-fn collect_invalid_one_of_many_targets_returns_error() {
-    let tasks = sample_tasks();
-    let err = collect_matching_tasks(
-        &tasks,
-        42,
-        &TargetFilter::Many(vec!["rust-alacritty".into(), "ghost-pkg".into()]),
-        &SeriesFilter::One("noble".into()),
-    )
-    .unwrap_err();
-    let msg = err.to_string();
-    // The missing target must be named in the error.
-    assert!(msg.contains("ghost-pkg"), "msg: {msg}");
-    // The valid targets must appear in the 'Available targets' list.
-    assert!(msg.contains("rust-alacritty"), "msg: {msg}");
-}
-
-#[test]
-fn collect_all_of_many_targets_invalid_returns_error() {
-    let tasks = sample_tasks();
-    let err = collect_matching_tasks(
-        &tasks,
-        42,
-        &TargetFilter::Many(vec!["ghost-a".into(), "ghost-b".into()]),
-        &SeriesFilter::One("noble".into()),
-    )
-    .unwrap_err();
-    let msg = err.to_string();
-    assert!(
-        msg.contains("ghost-a") && msg.contains("ghost-b"),
-        "msg: {msg}"
-    );
-}
-
-#[test]
-fn collect_invalid_single_series_returns_error() {
-    let tasks = sample_tasks();
-    let err = collect_matching_tasks(
-        &tasks,
-        42,
-        &TargetFilter::One("rust-alacritty".into()),
-        &SeriesFilter::One("groovy".into()),
-    )
-    .unwrap_err();
-    let msg = err.to_string();
-    assert!(msg.contains("groovy"), "msg: {msg}");
-    assert!(msg.contains("noble") || msg.contains("jammy"), "msg: {msg}");
-}
-
-#[test]
-fn collect_invalid_one_of_many_series_returns_error() {
-    let tasks = sample_tasks();
-    let err = collect_matching_tasks(
-        &tasks,
-        42,
-        &TargetFilter::One("rust-alacritty".into()),
-        &SeriesFilter::Many(vec!["noble".into(), "eoan".into()]),
-    )
-    .unwrap_err();
-    let msg = err.to_string();
-    // The missing series must be named in the error.
-    assert!(msg.contains("eoan"), "msg: {msg}");
-    // The valid series must appear in the 'Available series' list.
-    assert!(msg.contains("noble"), "msg: {msg}");
-}
-
-#[test]
-fn collect_valid_target_and_series_but_no_intersection_returns_error() {
-    // rust-alacritty has no focal task; rust-eza has focal.
-    let tasks = sample_tasks();
-    let err = collect_matching_tasks(
-        &tasks,
-        42,
-        &TargetFilter::One("rust-alacritty".into()),
-        &SeriesFilter::One("focal".into()),
-    )
-    .unwrap_err();
-    let msg = err.to_string();
-    assert!(msg.contains("No tasks found"), "msg: {msg}");
-}
-
-#[test]
-fn collect_one_target_no_series() {
-    let tasks = sample_tasks();
-    // rust-alacritty series-less rows: /ubuntu/+source/rust-alacritty, /rust-alacritty = 2
-    let result = collect_matching_tasks(
-        &tasks,
-        1,
-        &TargetFilter::One("rust-alacritty".into()),
-        &SeriesFilter::NoSeries,
-    )
-    .unwrap();
-    assert_eq!(result.len(), 2);
-    for link in target_links(&result) {
-        assert!(
-            !link.contains("/noble/") && !link.contains("/jammy/") && !link.contains("/focal/"),
-            "expected no series in link: {link}"
+    #[test]
+    fn target_filter_from_many_targets() {
+        let f = TargetFilter::from_args(None, Some("rust-alacritty, rust-eza".into()), false);
+        assert_eq!(
+            f,
+            TargetFilter::Many(vec!["rust-alacritty".into(), "rust-eza".into()])
         );
     }
-}
 
-#[test]
-fn collect_all_targets_no_series() {
-    let tasks = sample_tasks();
-    // Only series-less tasks in sample_tasks: /ubuntu/+source/rust-alacritty, /rust-alacritty = 2
-    let result =
-        collect_matching_tasks(&tasks, 1, &TargetFilter::All, &SeriesFilter::NoSeries).unwrap();
-    assert_eq!(result.len(), 2);
-}
+    #[test]
+    fn target_filter_from_single_target() {
+        let f = TargetFilter::from_args(Some("rust-alacritty".into()), None, false);
+        assert_eq!(f, TargetFilter::One("rust-alacritty".into()));
+    }
 
-#[test]
-fn collect_series_less_tasks_included_by_all_series() {
-    // SeriesFilter::All includes both series-specific and series-less tasks.
-    let tasks = vec![
-        make_task("/ubuntu/+source/rust-alacritty"),
-        make_task("/rust-alacritty"),
-        make_task("/ubuntu/noble/+source/rust-alacritty"),
-    ];
-    let result = collect_matching_tasks(&tasks, 1, &TargetFilter::All, &SeriesFilter::All).unwrap();
-    assert_eq!(result.len(), 3);
-    let links = target_links(&result);
-    assert!(links.iter().any(|l| l.contains("noble")));
-    assert!(
-        links
-            .iter()
-            .any(|l| l.contains("/ubuntu/+source/rust-alacritty"))
-    );
-    assert!(links.iter().any(|l| l.ends_with("/rust-alacritty")));
-}
+    // -----------------------------------------------------------------------
+    // SeriesFilter::from_args
+    // -----------------------------------------------------------------------
 
-#[test]
-fn collect_empty_tasks_list_returns_error() {
-    let tasks: Vec<bugs::BugTask> = vec![];
-    let err = collect_matching_tasks(
-        &tasks,
-        1,
-        &TargetFilter::One("rust-alacritty".into()),
-        &SeriesFilter::One("noble".into()),
-    )
-    .unwrap_err();
-    // With no tasks the target validation fires first.
-    assert!(err.to_string().contains("rust-alacritty"));
+    #[test]
+    fn series_filter_from_all_series_flag() {
+        let f = SeriesFilter::from_args(None, None, true, false);
+        assert_eq!(f, SeriesFilter::All);
+    }
+
+    #[test]
+    fn series_filter_from_many_series() {
+        let f = SeriesFilter::from_args(None, Some("noble, jammy".into()), false, false);
+        assert_eq!(f, SeriesFilter::Many(vec!["noble".into(), "jammy".into()]));
+    }
+
+    #[test]
+    fn series_filter_from_single_series() {
+        let f = SeriesFilter::from_args(Some("noble".into()), None, false, false);
+        assert_eq!(f, SeriesFilter::One("noble".into()));
+    }
+
+    #[test]
+    fn series_filter_from_no_series_flag() {
+        let f = SeriesFilter::from_args(None, None, false, true);
+        assert_eq!(f, SeriesFilter::NoSeries);
+    }
+
+    // -----------------------------------------------------------------------
+    // collect_matching_tasks — successful combinations
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn collect_one_target_one_series() {
+        let tasks = sample_tasks();
+        let result = collect_matching_tasks(
+            &tasks,
+            1,
+            &TargetFilter::One("rust-alacritty".into()),
+            &SeriesFilter::One("noble".into()),
+        )
+        .unwrap();
+        assert_eq!(result.len(), 1);
+        assert!(target_links(&result)[0].contains("noble/+source/rust-alacritty"));
+    }
+
+    #[test]
+    fn collect_one_target_one_series_case_insensitive() {
+        let tasks = sample_tasks();
+        let result = collect_matching_tasks(
+            &tasks,
+            1,
+            &TargetFilter::One("Rust-Alacritty".into()),
+            &SeriesFilter::One("Noble".into()),
+        )
+        .unwrap();
+        assert_eq!(result.len(), 1);
+    }
+
+    #[test]
+    fn collect_one_target_many_series() {
+        let tasks = sample_tasks();
+        let result = collect_matching_tasks(
+            &tasks,
+            1,
+            &TargetFilter::One("rust-alacritty".into()),
+            &SeriesFilter::Many(vec!["noble".into(), "jammy".into()]),
+        )
+        .unwrap();
+        assert_eq!(result.len(), 2);
+    }
+
+    #[test]
+    fn collect_many_targets_one_series() {
+        let tasks = sample_tasks();
+        let result = collect_matching_tasks(
+            &tasks,
+            1,
+            &TargetFilter::Many(vec!["rust-alacritty".into(), "rust-eza".into()]),
+            &SeriesFilter::One("noble".into()),
+        )
+        .unwrap();
+        assert_eq!(result.len(), 2);
+    }
+
+    #[test]
+    fn collect_many_targets_many_series() {
+        let tasks = sample_tasks();
+        // rust-alacritty × {noble, jammy} + rust-eza × {noble, jammy} = 4
+        let result = collect_matching_tasks(
+            &tasks,
+            1,
+            &TargetFilter::Many(vec!["rust-alacritty".into(), "rust-eza".into()]),
+            &SeriesFilter::Many(vec!["noble".into(), "jammy".into()]),
+        )
+        .unwrap();
+        assert_eq!(result.len(), 4);
+    }
+
+    #[test]
+    fn collect_all_targets_one_series() {
+        let tasks = sample_tasks();
+        // noble has rust-alacritty and rust-eza → 2 tasks
+        let result = collect_matching_tasks(
+            &tasks,
+            1,
+            &TargetFilter::All,
+            &SeriesFilter::One("noble".into()),
+        )
+        .unwrap();
+        assert_eq!(result.len(), 2);
+    }
+
+    #[test]
+    fn collect_one_target_all_series() {
+        let tasks = sample_tasks();
+        // rust-alacritty: noble, jammy (series-specific) + ubuntu/+source (series-less)
+        // + /rust-alacritty (project task, also series-less) = 4
+        let result = collect_matching_tasks(
+            &tasks,
+            1,
+            &TargetFilter::One("rust-alacritty".into()),
+            &SeriesFilter::All,
+        )
+        .unwrap();
+        assert_eq!(result.len(), 4);
+        let links = target_links(&result);
+        assert!(links.iter().any(|l| l.contains("noble")));
+        assert!(links.iter().any(|l| l.contains("jammy")));
+        assert!(
+            links
+                .iter()
+                .any(|l| l.contains("/ubuntu/+source/rust-alacritty"))
+        );
+        assert!(links.iter().any(|l| l.ends_with("/rust-alacritty")));
+    }
+
+    #[test]
+    fn collect_all_targets_many_series() {
+        let tasks = sample_tasks();
+        // noble + jammy: rust-alacritty × 2 + rust-eza × 2 = 4
+        let result = collect_matching_tasks(
+            &tasks,
+            1,
+            &TargetFilter::All,
+            &SeriesFilter::Many(vec!["noble".into(), "jammy".into()]),
+        )
+        .unwrap();
+        assert_eq!(result.len(), 4);
+    }
+
+    #[test]
+    fn collect_all_targets_all_series() {
+        let tasks = sample_tasks();
+        // Series-specific: noble/alacritty, jammy/alacritty, noble/eza, jammy/eza, focal/eza = 5
+        // Series-less: ubuntu/+source/rust-alacritty, /rust-alacritty = 2
+        // Total = 7
+        let result =
+            collect_matching_tasks(&tasks, 1, &TargetFilter::All, &SeriesFilter::All).unwrap();
+        assert_eq!(result.len(), 7);
+    }
+
+    #[test]
+    fn collect_many_targets_all_series() {
+        let tasks = sample_tasks();
+        // rust-eza: noble, jammy, focal = 3 (no series-less row)
+        // rust-alacritty: noble, jammy = 2 + ubuntu/+source (series-less) + /rust-alacritty = 4
+        // Total = 7
+        let result = collect_matching_tasks(
+            &tasks,
+            1,
+            &TargetFilter::Many(vec!["rust-alacritty".into(), "rust-eza".into()]),
+            &SeriesFilter::All,
+        )
+        .unwrap();
+        assert_eq!(result.len(), 7);
+    }
+
+    // -----------------------------------------------------------------------
+    // collect_matching_tasks — error cases
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn collect_invalid_single_target_returns_error() {
+        let tasks = sample_tasks();
+        let err = collect_matching_tasks(
+            &tasks,
+            42,
+            &TargetFilter::One("nonexistent-pkg".into()),
+            &SeriesFilter::One("noble".into()),
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("nonexistent-pkg"), "msg: {msg}");
+        assert!(msg.contains("42"), "msg: {msg}");
+        assert!(
+            msg.contains("rust-alacritty") || msg.contains("rust-eza"),
+            "msg: {msg}"
+        );
+    }
+
+    #[test]
+    fn collect_invalid_one_of_many_targets_returns_error() {
+        let tasks = sample_tasks();
+        let err = collect_matching_tasks(
+            &tasks,
+            42,
+            &TargetFilter::Many(vec!["rust-alacritty".into(), "ghost-pkg".into()]),
+            &SeriesFilter::One("noble".into()),
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        // The missing target must be named in the error.
+        assert!(msg.contains("ghost-pkg"), "msg: {msg}");
+        // The valid targets must appear in the 'Available targets' list.
+        assert!(msg.contains("rust-alacritty"), "msg: {msg}");
+    }
+
+    #[test]
+    fn collect_all_of_many_targets_invalid_returns_error() {
+        let tasks = sample_tasks();
+        let err = collect_matching_tasks(
+            &tasks,
+            42,
+            &TargetFilter::Many(vec!["ghost-a".into(), "ghost-b".into()]),
+            &SeriesFilter::One("noble".into()),
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("ghost-a") && msg.contains("ghost-b"),
+            "msg: {msg}"
+        );
+    }
+
+    #[test]
+    fn collect_invalid_single_series_returns_error() {
+        let tasks = sample_tasks();
+        let err = collect_matching_tasks(
+            &tasks,
+            42,
+            &TargetFilter::One("rust-alacritty".into()),
+            &SeriesFilter::One("groovy".into()),
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("groovy"), "msg: {msg}");
+        assert!(msg.contains("noble") || msg.contains("jammy"), "msg: {msg}");
+    }
+
+    #[test]
+    fn collect_invalid_one_of_many_series_returns_error() {
+        let tasks = sample_tasks();
+        let err = collect_matching_tasks(
+            &tasks,
+            42,
+            &TargetFilter::One("rust-alacritty".into()),
+            &SeriesFilter::Many(vec!["noble".into(), "eoan".into()]),
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        // The missing series must be named in the error.
+        assert!(msg.contains("eoan"), "msg: {msg}");
+        // The valid series must appear in the 'Available series' list.
+        assert!(msg.contains("noble"), "msg: {msg}");
+    }
+
+    #[test]
+    fn collect_valid_target_and_series_but_no_intersection_returns_error() {
+        // rust-alacritty has no focal task; rust-eza has focal.
+        let tasks = sample_tasks();
+        let err = collect_matching_tasks(
+            &tasks,
+            42,
+            &TargetFilter::One("rust-alacritty".into()),
+            &SeriesFilter::One("focal".into()),
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("No tasks found"), "msg: {msg}");
+    }
+
+    #[test]
+    fn collect_one_target_no_series() {
+        let tasks = sample_tasks();
+        // rust-alacritty series-less rows: /ubuntu/+source/rust-alacritty, /rust-alacritty = 2
+        let result = collect_matching_tasks(
+            &tasks,
+            1,
+            &TargetFilter::One("rust-alacritty".into()),
+            &SeriesFilter::NoSeries,
+        )
+        .unwrap();
+        assert_eq!(result.len(), 2);
+        for link in target_links(&result) {
+            assert!(
+                !link.contains("/noble/") && !link.contains("/jammy/") && !link.contains("/focal/"),
+                "expected no series in link: {link}"
+            );
+        }
+    }
+
+    #[test]
+    fn collect_all_targets_no_series() {
+        let tasks = sample_tasks();
+        // Only series-less tasks in sample_tasks: /ubuntu/+source/rust-alacritty, /rust-alacritty = 2
+        let result =
+            collect_matching_tasks(&tasks, 1, &TargetFilter::All, &SeriesFilter::NoSeries).unwrap();
+        assert_eq!(result.len(), 2);
+    }
+
+    #[test]
+    fn collect_series_less_tasks_included_by_all_series() {
+        // SeriesFilter::All includes both series-specific and series-less tasks.
+        let tasks = vec![
+            make_task("/ubuntu/+source/rust-alacritty"),
+            make_task("/rust-alacritty"),
+            make_task("/ubuntu/noble/+source/rust-alacritty"),
+        ];
+        let result =
+            collect_matching_tasks(&tasks, 1, &TargetFilter::All, &SeriesFilter::All).unwrap();
+        assert_eq!(result.len(), 3);
+        let links = target_links(&result);
+        assert!(links.iter().any(|l| l.contains("noble")));
+        assert!(
+            links
+                .iter()
+                .any(|l| l.contains("/ubuntu/+source/rust-alacritty"))
+        );
+        assert!(links.iter().any(|l| l.ends_with("/rust-alacritty")));
+    }
+
+    #[test]
+    fn collect_empty_tasks_list_returns_error() {
+        let tasks: Vec<bugs::BugTask> = vec![];
+        let err = collect_matching_tasks(
+            &tasks,
+            1,
+            &TargetFilter::One("rust-alacritty".into()),
+            &SeriesFilter::One("noble".into()),
+        )
+        .unwrap_err();
+        // With no tasks the target validation fires first.
+        assert!(err.to_string().contains("rust-alacritty"));
+    }
 }
 
 // -----------------------------------------------------------------------
@@ -3351,561 +3455,566 @@ fn cli_help_does_not_list_width_option() {
 // parse_tags_from_vec
 // -----------------------------------------------------------------------
 
-#[test]
-fn parse_tags_from_vec_space_separated() {
-    let args = vec!["homestar".into(), "cheat".into(), "strongbad".into()];
-    assert_eq!(
-        parse_tags_from_vec(&args),
-        vec!["homestar", "cheat", "strongbad"]
-    );
-}
+#[cfg(feature = "authentication")]
+mod bug_tag_and_create_tests {
+    use super::*;
 
-#[test]
-fn parse_tags_from_vec_single_comma_separated_string() {
-    let args = vec!["homestar, cheat, strongbad".into()];
-    assert_eq!(
-        parse_tags_from_vec(&args),
-        vec!["homestar", "cheat", "strongbad"]
-    );
-}
-
-#[test]
-fn parse_tags_from_vec_shell_split_trailing_commas() {
-    // Simulates what the shell hands to the process when the user types:
-    //   --add-many-tags homestar, cheat, strongbad
-    let args = vec!["homestar,".into(), "cheat,".into(), "strongbad".into()];
-    assert_eq!(
-        parse_tags_from_vec(&args),
-        vec!["homestar", "cheat", "strongbad"]
-    );
-}
-
-#[test]
-fn parse_tags_from_vec_filters_empty_segments() {
-    let args = vec![",,,".into(), "  ".into(), "  java  ".into()];
-    assert_eq!(parse_tags_from_vec(&args), vec!["java"]);
-}
-
-// -----------------------------------------------------------------------
-// apply_tag_removals
-// -----------------------------------------------------------------------
-
-#[test]
-fn apply_tag_removals_single_tag() {
-    let current = vec!["apple".into(), "banana".into(), "pear".into()];
-    let result = apply_tag_removals(current, Some("pear".into()), None, false);
-    assert_eq!(result, vec!["apple", "banana"]);
-}
-
-#[test]
-fn apply_tag_removals_many_tags_space_separated() {
-    let current = vec!["lettuce".into(), "tomato".into(), "cucumber".into()];
-    let result = apply_tag_removals(
-        current,
-        None,
-        Some(vec!["lettuce".into(), "tomato".into()]),
-        false,
-    );
-    assert_eq!(result, vec!["cucumber"]);
-}
-
-#[test]
-fn apply_tag_removals_many_tags_comma_separated_string() {
-    let current = vec!["lettuce".into(), "tomato".into(), "cucumber".into()];
-    let result = apply_tag_removals(current, None, Some(vec!["lettuce, tomato".into()]), false);
-    assert_eq!(result, vec!["cucumber"]);
-}
-
-#[test]
-fn apply_tag_removals_all_tags() {
-    let current = vec!["spam".into(), "eggs".into(), "sausage".into()];
-    let result = apply_tag_removals(current, None, None, true);
-    assert!(result.is_empty());
-}
-
-#[test]
-fn apply_tag_removals_all_tags_ignores_other_flags() {
-    // remove_all_tags takes precedence over the specific remove flags.
-    let current = vec!["spam".into(), "eggs".into()];
-    let result = apply_tag_removals(
-        current,
-        Some("spam".into()),
-        Some(vec!["eggs".into()]),
-        true,
-    );
-    assert!(result.is_empty());
-}
-
-#[test]
-fn apply_tag_removals_no_flags_returns_unchanged() {
-    let current = vec!["alpha".into(), "beta".into()];
-    let result = apply_tag_removals(current.clone(), None, None, false);
-    assert_eq!(result, current);
-}
-
-#[test]
-fn apply_tag_removals_case_insensitive() {
-    let current = vec!["Apple".into(), "Banana".into()];
-    let result = apply_tag_removals(current, Some("APPLE".into()), None, false);
-    assert_eq!(result, vec!["Banana"]);
-}
-
-#[test]
-fn apply_tag_removals_nonexistent_tag_leaves_list_unchanged() {
-    let current = vec!["alpha".into(), "beta".into()];
-    let result = apply_tag_removals(current.clone(), Some("gamma".into()), None, false);
-    assert_eq!(result, current);
-}
-
-// -----------------------------------------------------------------------
-// apply_tag_additions
-// -----------------------------------------------------------------------
-
-#[test]
-fn apply_tag_additions_single_tag() {
-    let current = vec!["existing".into()];
-    let result = apply_tag_additions(current, Some("java".into()), None);
-    assert_eq!(result, vec!["existing", "java"]);
-}
-
-#[test]
-fn apply_tag_additions_many_tags_space_separated() {
-    let current: Vec<String> = vec![];
-    let result = apply_tag_additions(
-        current,
-        None,
-        Some(vec!["homestar".into(), "cheat".into(), "strongbad".into()]),
-    );
-    assert_eq!(result, vec!["homestar", "cheat", "strongbad"]);
-}
-
-#[test]
-fn apply_tag_additions_many_tags_comma_separated_string() {
-    let current: Vec<String> = vec![];
-    let result = apply_tag_additions(
-        current,
-        None,
-        Some(vec!["homestar, cheat, strongbad".into()]),
-    );
-    assert_eq!(result, vec!["homestar", "cheat", "strongbad"]);
-}
-
-#[test]
-fn apply_tag_additions_no_flags_returns_unchanged() {
-    let current = vec!["alpha".into(), "beta".into()];
-    let result = apply_tag_additions(current.clone(), None, None);
-    assert_eq!(result, current);
-}
-
-#[test]
-fn apply_tag_additions_skips_duplicates() {
-    let current = vec!["java".into(), "python".into()];
-    let result = apply_tag_additions(current, Some("java".into()), None);
-    // "java" must not appear twice.
-    assert_eq!(result, vec!["java", "python"]);
-}
-
-#[test]
-fn apply_tag_additions_case_insensitive_duplicate_check() {
-    let current = vec!["Java".into()];
-    let result = apply_tag_additions(current, Some("JAVA".into()), None);
-    // Case-insensitive match: "JAVA" is already present as "Java".
-    assert_eq!(result, vec!["Java"]);
-}
-
-// -----------------------------------------------------------------------
-// remove + add combined
-// -----------------------------------------------------------------------
-
-#[test]
-fn remove_all_then_add_many() {
-    // Bug has: baseball, football, basketball
-    // --remove-all-tags --add-many-tags "cricket, badminton"
-    let current = vec!["baseball".into(), "football".into(), "basketball".into()];
-    let after_remove = apply_tag_removals(current, None, None, true);
-    let final_tags =
-        apply_tag_additions(after_remove, None, Some(vec!["cricket, badminton".into()]));
-    assert_eq!(final_tags, vec!["cricket", "badminton"]);
-}
-
-#[test]
-fn remove_one_then_add_one() {
-    let current = vec!["apple".into(), "banana".into(), "pear".into()];
-    let after_remove = apply_tag_removals(current, Some("pear".into()), None, false);
-    let final_tags = apply_tag_additions(after_remove, Some("mango".into()), None);
-    assert_eq!(final_tags, vec!["apple", "banana", "mango"]);
-}
-
-#[test]
-fn remove_many_then_add_single() {
-    let current = vec!["lettuce".into(), "tomato".into(), "cucumber".into()];
-    let after_remove = apply_tag_removals(
-        current,
-        None,
-        Some(vec!["lettuce".into(), "tomato".into()]),
-        false,
-    );
-    let final_tags = apply_tag_additions(after_remove, Some("spinach".into()), None);
-    assert_eq!(final_tags, vec!["cucumber", "spinach"]);
-}
-
-// -----------------------------------------------------------------------
-// CLI argument parsing — Tag subcommand
-// -----------------------------------------------------------------------
-
-/// Helper: parse a `BugCommand::Tag` from CLI tokens and return the variant.
-fn parse_tag_cmd(args: &[&str]) -> BugCommand {
-    let full: Vec<&str> = std::iter::once("lpcli")
-        .chain(std::iter::once("bug"))
-        .chain(std::iter::once("tag"))
-        .chain(args.iter().copied())
-        .collect();
-    let cli = Cli::try_parse_from(full).expect("CLI parsing failed");
-    match cli.command {
-        Command::Bug(cmd) => cmd,
-        _ => panic!("Expected Bug command"),
+    #[test]
+    fn parse_tags_from_vec_space_separated() {
+        let args = vec!["homestar".into(), "cheat".into(), "strongbad".into()];
+        assert_eq!(
+            parse_tags_from_vec(&args),
+            vec!["homestar", "cheat", "strongbad"]
+        );
     }
-}
 
-#[test]
-fn cli_tag_add_tag_single() {
-    let cmd = parse_tag_cmd(&["--bug-id", "42", "--add-tag", "java"]);
-    let BugCommand::Tag {
-        bug_id,
-        add_tag,
-        add_many_tags,
-        remove_tag,
-        remove_many_tags,
-        remove_all_tags,
-    } = cmd
-    else {
-        panic!("Expected Tag variant");
-    };
-    assert_eq!(bug_id, 42);
-    assert_eq!(add_tag, Some("java".to_string()));
-    assert!(add_many_tags.is_none());
-    assert!(remove_tag.is_none());
-    assert!(remove_many_tags.is_none());
-    assert!(!remove_all_tags);
-}
-
-#[test]
-fn cli_tag_add_many_tags_space_separated() {
-    let cmd = parse_tag_cmd(&[
-        "--bug-id",
-        "42",
-        "--add-many-tags",
-        "homestar",
-        "cheat",
-        "strongbad",
-    ]);
-    let BugCommand::Tag { add_many_tags, .. } = cmd else {
-        panic!()
-    };
-    let tags = parse_tags_from_vec(&add_many_tags.unwrap());
-    assert_eq!(tags, vec!["homestar", "cheat", "strongbad"]);
-}
-
-#[test]
-fn cli_tag_add_many_tags_comma_separated() {
-    let cmd = parse_tag_cmd(&[
-        "--bug-id",
-        "42",
-        "--add-many-tags",
-        "homestar, cheat, strongbad",
-    ]);
-    let BugCommand::Tag { add_many_tags, .. } = cmd else {
-        panic!()
-    };
-    let tags = parse_tags_from_vec(&add_many_tags.unwrap());
-    assert_eq!(tags, vec!["homestar", "cheat", "strongbad"]);
-}
-
-#[test]
-fn cli_tag_remove_tag_single() {
-    let cmd = parse_tag_cmd(&["--bug-id", "99", "--remove-tag", "pear"]);
-    let BugCommand::Tag {
-        remove_tag,
-        remove_all_tags,
-        ..
-    } = cmd
-    else {
-        panic!()
-    };
-    assert_eq!(remove_tag, Some("pear".to_string()));
-    assert!(!remove_all_tags);
-}
-
-#[test]
-fn cli_tag_remove_many_tags() {
-    let cmd = parse_tag_cmd(&["--bug-id", "99", "--remove-many-tags", "lettuce", "tomato"]);
-    let BugCommand::Tag {
-        remove_many_tags, ..
-    } = cmd
-    else {
-        panic!()
-    };
-    let tags = parse_tags_from_vec(&remove_many_tags.unwrap());
-    assert_eq!(tags, vec!["lettuce", "tomato"]);
-}
-
-#[test]
-fn cli_tag_remove_all_tags() {
-    let cmd = parse_tag_cmd(&["--bug-id", "7", "--remove-all-tags"]);
-    let BugCommand::Tag {
-        remove_all_tags,
-        remove_tag,
-        remove_many_tags,
-        ..
-    } = cmd
-    else {
-        panic!()
-    };
-    assert!(remove_all_tags);
-    assert!(remove_tag.is_none());
-    assert!(remove_many_tags.is_none());
-}
-
-#[test]
-fn cli_tag_remove_all_and_add_many() {
-    let cmd = parse_tag_cmd(&[
-        "--bug-id",
-        "1",
-        "--remove-all-tags",
-        "--add-many-tags",
-        "cricket",
-        "badminton",
-    ]);
-    let BugCommand::Tag {
-        remove_all_tags,
-        add_many_tags,
-        add_tag,
-        ..
-    } = cmd
-    else {
-        panic!()
-    };
-    assert!(remove_all_tags);
-    assert!(add_tag.is_none());
-    let tags = parse_tags_from_vec(&add_many_tags.unwrap());
-    assert_eq!(tags, vec!["cricket", "badminton"]);
-}
-
-#[test]
-fn cli_tag_add_tag_and_remove_tag_together() {
-    let cmd = parse_tag_cmd(&["--bug-id", "1", "--remove-tag", "old", "--add-tag", "new"]);
-    let BugCommand::Tag {
-        remove_tag,
-        add_tag,
-        ..
-    } = cmd
-    else {
-        panic!()
-    };
-    assert_eq!(remove_tag, Some("old".to_string()));
-    assert_eq!(add_tag, Some("new".to_string()));
-}
-
-#[test]
-fn cli_tag_add_tag_and_add_many_tags_mutually_exclusive() {
-    let full = [
-        "lpcli",
-        "bug",
-        "tag",
-        "--bug-id",
-        "1",
-        "--add-tag",
-        "java",
-        "--add-many-tags",
-        "python",
-    ];
-    assert!(
-        Cli::try_parse_from(full).is_err(),
-        "--add-tag and --add-many-tags must be mutually exclusive"
-    );
-}
-
-#[test]
-fn cli_tag_remove_tag_and_remove_many_tags_mutually_exclusive() {
-    let full = [
-        "lpcli",
-        "bug",
-        "tag",
-        "--bug-id",
-        "1",
-        "--remove-tag",
-        "apple",
-        "--remove-many-tags",
-        "banana",
-    ];
-    assert!(
-        Cli::try_parse_from(full).is_err(),
-        "--remove-tag and --remove-many-tags must be mutually exclusive"
-    );
-}
-
-#[test]
-fn cli_tag_remove_tag_and_remove_all_tags_mutually_exclusive() {
-    let full = [
-        "lpcli",
-        "bug",
-        "tag",
-        "--bug-id",
-        "1",
-        "--remove-tag",
-        "apple",
-        "--remove-all-tags",
-    ];
-    assert!(
-        Cli::try_parse_from(full).is_err(),
-        "--remove-tag and --remove-all-tags must be mutually exclusive"
-    );
-}
-
-#[test]
-fn cli_tag_remove_many_tags_and_remove_all_tags_mutually_exclusive() {
-    let full = [
-        "lpcli",
-        "bug",
-        "tag",
-        "--bug-id",
-        "1",
-        "--remove-many-tags",
-        "apple",
-        "--remove-all-tags",
-    ];
-    assert!(
-        Cli::try_parse_from(full).is_err(),
-        "--remove-many-tags and --remove-all-tags must be mutually exclusive"
-    );
-}
-
-// -----------------------------------------------------------------------
-// CLI argument parsing — Create subcommand
-// -----------------------------------------------------------------------
-
-/// Helper: parse a `BugCommand::Create` from CLI tokens and return the variant.
-fn parse_create_cmd(args: &[&str]) -> BugCommand {
-    let full: Vec<&str> = std::iter::once("lpcli")
-        .chain(std::iter::once("bug"))
-        .chain(std::iter::once("create"))
-        .chain(args.iter().copied())
-        .collect();
-    let cli = Cli::try_parse_from(full).expect("CLI parsing failed");
-    match cli.command {
-        Command::Bug(cmd) => cmd,
-        _ => panic!("Expected Bug command"),
+    #[test]
+    fn parse_tags_from_vec_single_comma_separated_string() {
+        let args = vec!["homestar, cheat, strongbad".into()];
+        assert_eq!(
+            parse_tags_from_vec(&args),
+            vec!["homestar", "cheat", "strongbad"]
+        );
     }
-}
 
-#[test]
-fn cli_create_bug_basic() {
-    let cmd = parse_create_cmd(&[
-        "--target",
-        "ubuntu",
-        "--package",
-        "curl",
-        "--title",
-        "crash on boot",
-        "--description",
-        "detailed description",
-    ]);
-    let BugCommand::Create {
-        target,
-        package,
-        title,
-        description,
-        attachment_file,
-        attachment_url,
-        attachment_description,
-        attachment_type,
-    } = cmd
-    else {
-        panic!("Expected Create variant");
-    };
-    assert_eq!(target, "ubuntu");
-    assert_eq!(package, Some("curl".to_string()));
-    assert_eq!(title, "crash on boot");
-    assert_eq!(description, "detailed description");
-    assert!(attachment_file.is_none());
-    assert!(attachment_url.is_none());
-    assert!(attachment_description.is_none());
-    assert!(attachment_type.is_none());
-}
+    #[test]
+    fn parse_tags_from_vec_shell_split_trailing_commas() {
+        // Simulates what the shell hands to the process when the user types:
+        //   --add-many-tags homestar, cheat, strongbad
+        let args = vec!["homestar,".into(), "cheat,".into(), "strongbad".into()];
+        assert_eq!(
+            parse_tags_from_vec(&args),
+            vec!["homestar", "cheat", "strongbad"]
+        );
+    }
 
-#[test]
-fn cli_create_bug_with_attachment_file() {
-    let cmd = parse_create_cmd(&[
-        "-t",
-        "launchpad",
-        "-T",
-        "new bug",
-        "-d",
-        "some issue",
-        "-f",
-        "/tmp/patch.diff",
-        "--attachment-description",
-        "fix for crash",
-        "-a",
-        "Patch",
-    ]);
-    let BugCommand::Create {
-        target,
-        package,
-        title,
-        description,
-        attachment_file,
-        attachment_url,
-        attachment_description,
-        attachment_type,
-    } = cmd
-    else {
-        panic!("Expected Create variant");
-    };
-    assert_eq!(target, "launchpad");
-    assert!(package.is_none());
-    assert_eq!(title, "new bug");
-    assert_eq!(description, "some issue");
-    assert_eq!(attachment_file, Some("/tmp/patch.diff".to_string()));
-    assert!(attachment_url.is_none());
-    assert_eq!(attachment_description, Some("fix for crash".to_string()));
-    assert_eq!(attachment_type, Some("Patch".to_string()));
-}
+    #[test]
+    fn parse_tags_from_vec_filters_empty_segments() {
+        let args = vec![",,,".into(), "  ".into(), "  java  ".into()];
+        assert_eq!(parse_tags_from_vec(&args), vec!["java"]);
+    }
 
-#[test]
-fn cli_create_bug_with_attachment_url() {
-    let cmd = parse_create_cmd(&[
-        "-T",
-        "new bug",
-        "-d",
-        "some issue",
-        "-u",
-        "https://example.com/log.txt",
-    ]);
-    let BugCommand::Create {
-        target,
-        package,
-        title,
-        description,
-        attachment_file,
-        attachment_url,
-        attachment_description,
-        attachment_type,
-    } = cmd
-    else {
-        panic!("Expected Create variant");
-    };
-    assert_eq!(target, "ubuntu"); // default value
-    assert!(package.is_none());
-    assert_eq!(title, "new bug");
-    assert_eq!(description, "some issue");
-    assert!(attachment_file.is_none());
-    assert_eq!(
-        attachment_url,
-        Some("https://example.com/log.txt".to_string())
-    );
-    assert!(attachment_description.is_none());
-    assert!(attachment_type.is_none());
+    // -----------------------------------------------------------------------
+    // apply_tag_removals
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn apply_tag_removals_single_tag() {
+        let current = vec!["apple".into(), "banana".into(), "pear".into()];
+        let result = apply_tag_removals(current, Some("pear".into()), None, false);
+        assert_eq!(result, vec!["apple", "banana"]);
+    }
+
+    #[test]
+    fn apply_tag_removals_many_tags_space_separated() {
+        let current = vec!["lettuce".into(), "tomato".into(), "cucumber".into()];
+        let result = apply_tag_removals(
+            current,
+            None,
+            Some(vec!["lettuce".into(), "tomato".into()]),
+            false,
+        );
+        assert_eq!(result, vec!["cucumber"]);
+    }
+
+    #[test]
+    fn apply_tag_removals_many_tags_comma_separated_string() {
+        let current = vec!["lettuce".into(), "tomato".into(), "cucumber".into()];
+        let result = apply_tag_removals(current, None, Some(vec!["lettuce, tomato".into()]), false);
+        assert_eq!(result, vec!["cucumber"]);
+    }
+
+    #[test]
+    fn apply_tag_removals_all_tags() {
+        let current = vec!["spam".into(), "eggs".into(), "sausage".into()];
+        let result = apply_tag_removals(current, None, None, true);
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn apply_tag_removals_all_tags_ignores_other_flags() {
+        // remove_all_tags takes precedence over the specific remove flags.
+        let current = vec!["spam".into(), "eggs".into()];
+        let result = apply_tag_removals(
+            current,
+            Some("spam".into()),
+            Some(vec!["eggs".into()]),
+            true,
+        );
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn apply_tag_removals_no_flags_returns_unchanged() {
+        let current = vec!["alpha".into(), "beta".into()];
+        let result = apply_tag_removals(current.clone(), None, None, false);
+        assert_eq!(result, current);
+    }
+
+    #[test]
+    fn apply_tag_removals_case_insensitive() {
+        let current = vec!["Apple".into(), "Banana".into()];
+        let result = apply_tag_removals(current, Some("APPLE".into()), None, false);
+        assert_eq!(result, vec!["Banana"]);
+    }
+
+    #[test]
+    fn apply_tag_removals_nonexistent_tag_leaves_list_unchanged() {
+        let current = vec!["alpha".into(), "beta".into()];
+        let result = apply_tag_removals(current.clone(), Some("gamma".into()), None, false);
+        assert_eq!(result, current);
+    }
+
+    // -----------------------------------------------------------------------
+    // apply_tag_additions
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn apply_tag_additions_single_tag() {
+        let current = vec!["existing".into()];
+        let result = apply_tag_additions(current, Some("java".into()), None);
+        assert_eq!(result, vec!["existing", "java"]);
+    }
+
+    #[test]
+    fn apply_tag_additions_many_tags_space_separated() {
+        let current: Vec<String> = vec![];
+        let result = apply_tag_additions(
+            current,
+            None,
+            Some(vec!["homestar".into(), "cheat".into(), "strongbad".into()]),
+        );
+        assert_eq!(result, vec!["homestar", "cheat", "strongbad"]);
+    }
+
+    #[test]
+    fn apply_tag_additions_many_tags_comma_separated_string() {
+        let current: Vec<String> = vec![];
+        let result = apply_tag_additions(
+            current,
+            None,
+            Some(vec!["homestar, cheat, strongbad".into()]),
+        );
+        assert_eq!(result, vec!["homestar", "cheat", "strongbad"]);
+    }
+
+    #[test]
+    fn apply_tag_additions_no_flags_returns_unchanged() {
+        let current = vec!["alpha".into(), "beta".into()];
+        let result = apply_tag_additions(current.clone(), None, None);
+        assert_eq!(result, current);
+    }
+
+    #[test]
+    fn apply_tag_additions_skips_duplicates() {
+        let current = vec!["java".into(), "python".into()];
+        let result = apply_tag_additions(current, Some("java".into()), None);
+        // "java" must not appear twice.
+        assert_eq!(result, vec!["java", "python"]);
+    }
+
+    #[test]
+    fn apply_tag_additions_case_insensitive_duplicate_check() {
+        let current = vec!["Java".into()];
+        let result = apply_tag_additions(current, Some("JAVA".into()), None);
+        // Case-insensitive match: "JAVA" is already present as "Java".
+        assert_eq!(result, vec!["Java"]);
+    }
+
+    // -----------------------------------------------------------------------
+    // remove + add combined
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn remove_all_then_add_many() {
+        // Bug has: baseball, football, basketball
+        // --remove-all-tags --add-many-tags "cricket, badminton"
+        let current = vec!["baseball".into(), "football".into(), "basketball".into()];
+        let after_remove = apply_tag_removals(current, None, None, true);
+        let final_tags =
+            apply_tag_additions(after_remove, None, Some(vec!["cricket, badminton".into()]));
+        assert_eq!(final_tags, vec!["cricket", "badminton"]);
+    }
+
+    #[test]
+    fn remove_one_then_add_one() {
+        let current = vec!["apple".into(), "banana".into(), "pear".into()];
+        let after_remove = apply_tag_removals(current, Some("pear".into()), None, false);
+        let final_tags = apply_tag_additions(after_remove, Some("mango".into()), None);
+        assert_eq!(final_tags, vec!["apple", "banana", "mango"]);
+    }
+
+    #[test]
+    fn remove_many_then_add_single() {
+        let current = vec!["lettuce".into(), "tomato".into(), "cucumber".into()];
+        let after_remove = apply_tag_removals(
+            current,
+            None,
+            Some(vec!["lettuce".into(), "tomato".into()]),
+            false,
+        );
+        let final_tags = apply_tag_additions(after_remove, Some("spinach".into()), None);
+        assert_eq!(final_tags, vec!["cucumber", "spinach"]);
+    }
+
+    // -----------------------------------------------------------------------
+    // CLI argument parsing — Tag subcommand
+    // -----------------------------------------------------------------------
+
+    /// Helper: parse a `BugCommand::Tag` from CLI tokens and return the variant.
+    fn parse_tag_cmd(args: &[&str]) -> BugCommand {
+        let full: Vec<&str> = std::iter::once("lpcli")
+            .chain(std::iter::once("bug"))
+            .chain(std::iter::once("tag"))
+            .chain(args.iter().copied())
+            .collect();
+        let cli = Cli::try_parse_from(full).expect("CLI parsing failed");
+        match cli.command {
+            Command::Bug(cmd) => cmd,
+            _ => panic!("Expected Bug command"),
+        }
+    }
+
+    #[test]
+    fn cli_tag_add_tag_single() {
+        let cmd = parse_tag_cmd(&["--bug-id", "42", "--add-tag", "java"]);
+        let BugCommand::Tag {
+            bug_id,
+            add_tag,
+            add_many_tags,
+            remove_tag,
+            remove_many_tags,
+            remove_all_tags,
+        } = cmd
+        else {
+            panic!("Expected Tag variant");
+        };
+        assert_eq!(bug_id, 42);
+        assert_eq!(add_tag, Some("java".to_string()));
+        assert!(add_many_tags.is_none());
+        assert!(remove_tag.is_none());
+        assert!(remove_many_tags.is_none());
+        assert!(!remove_all_tags);
+    }
+
+    #[test]
+    fn cli_tag_add_many_tags_space_separated() {
+        let cmd = parse_tag_cmd(&[
+            "--bug-id",
+            "42",
+            "--add-many-tags",
+            "homestar",
+            "cheat",
+            "strongbad",
+        ]);
+        let BugCommand::Tag { add_many_tags, .. } = cmd else {
+            panic!()
+        };
+        let tags = parse_tags_from_vec(&add_many_tags.unwrap());
+        assert_eq!(tags, vec!["homestar", "cheat", "strongbad"]);
+    }
+
+    #[test]
+    fn cli_tag_add_many_tags_comma_separated() {
+        let cmd = parse_tag_cmd(&[
+            "--bug-id",
+            "42",
+            "--add-many-tags",
+            "homestar, cheat, strongbad",
+        ]);
+        let BugCommand::Tag { add_many_tags, .. } = cmd else {
+            panic!()
+        };
+        let tags = parse_tags_from_vec(&add_many_tags.unwrap());
+        assert_eq!(tags, vec!["homestar", "cheat", "strongbad"]);
+    }
+
+    #[test]
+    fn cli_tag_remove_tag_single() {
+        let cmd = parse_tag_cmd(&["--bug-id", "99", "--remove-tag", "pear"]);
+        let BugCommand::Tag {
+            remove_tag,
+            remove_all_tags,
+            ..
+        } = cmd
+        else {
+            panic!()
+        };
+        assert_eq!(remove_tag, Some("pear".to_string()));
+        assert!(!remove_all_tags);
+    }
+
+    #[test]
+    fn cli_tag_remove_many_tags() {
+        let cmd = parse_tag_cmd(&["--bug-id", "99", "--remove-many-tags", "lettuce", "tomato"]);
+        let BugCommand::Tag {
+            remove_many_tags, ..
+        } = cmd
+        else {
+            panic!()
+        };
+        let tags = parse_tags_from_vec(&remove_many_tags.unwrap());
+        assert_eq!(tags, vec!["lettuce", "tomato"]);
+    }
+
+    #[test]
+    fn cli_tag_remove_all_tags() {
+        let cmd = parse_tag_cmd(&["--bug-id", "7", "--remove-all-tags"]);
+        let BugCommand::Tag {
+            remove_all_tags,
+            remove_tag,
+            remove_many_tags,
+            ..
+        } = cmd
+        else {
+            panic!()
+        };
+        assert!(remove_all_tags);
+        assert!(remove_tag.is_none());
+        assert!(remove_many_tags.is_none());
+    }
+
+    #[test]
+    fn cli_tag_remove_all_and_add_many() {
+        let cmd = parse_tag_cmd(&[
+            "--bug-id",
+            "1",
+            "--remove-all-tags",
+            "--add-many-tags",
+            "cricket",
+            "badminton",
+        ]);
+        let BugCommand::Tag {
+            remove_all_tags,
+            add_many_tags,
+            add_tag,
+            ..
+        } = cmd
+        else {
+            panic!()
+        };
+        assert!(remove_all_tags);
+        assert!(add_tag.is_none());
+        let tags = parse_tags_from_vec(&add_many_tags.unwrap());
+        assert_eq!(tags, vec!["cricket", "badminton"]);
+    }
+
+    #[test]
+    fn cli_tag_add_tag_and_remove_tag_together() {
+        let cmd = parse_tag_cmd(&["--bug-id", "1", "--remove-tag", "old", "--add-tag", "new"]);
+        let BugCommand::Tag {
+            remove_tag,
+            add_tag,
+            ..
+        } = cmd
+        else {
+            panic!()
+        };
+        assert_eq!(remove_tag, Some("old".to_string()));
+        assert_eq!(add_tag, Some("new".to_string()));
+    }
+
+    #[test]
+    fn cli_tag_add_tag_and_add_many_tags_mutually_exclusive() {
+        let full = [
+            "lpcli",
+            "bug",
+            "tag",
+            "--bug-id",
+            "1",
+            "--add-tag",
+            "java",
+            "--add-many-tags",
+            "python",
+        ];
+        assert!(
+            Cli::try_parse_from(full).is_err(),
+            "--add-tag and --add-many-tags must be mutually exclusive"
+        );
+    }
+
+    #[test]
+    fn cli_tag_remove_tag_and_remove_many_tags_mutually_exclusive() {
+        let full = [
+            "lpcli",
+            "bug",
+            "tag",
+            "--bug-id",
+            "1",
+            "--remove-tag",
+            "apple",
+            "--remove-many-tags",
+            "banana",
+        ];
+        assert!(
+            Cli::try_parse_from(full).is_err(),
+            "--remove-tag and --remove-many-tags must be mutually exclusive"
+        );
+    }
+
+    #[test]
+    fn cli_tag_remove_tag_and_remove_all_tags_mutually_exclusive() {
+        let full = [
+            "lpcli",
+            "bug",
+            "tag",
+            "--bug-id",
+            "1",
+            "--remove-tag",
+            "apple",
+            "--remove-all-tags",
+        ];
+        assert!(
+            Cli::try_parse_from(full).is_err(),
+            "--remove-tag and --remove-all-tags must be mutually exclusive"
+        );
+    }
+
+    #[test]
+    fn cli_tag_remove_many_tags_and_remove_all_tags_mutually_exclusive() {
+        let full = [
+            "lpcli",
+            "bug",
+            "tag",
+            "--bug-id",
+            "1",
+            "--remove-many-tags",
+            "apple",
+            "--remove-all-tags",
+        ];
+        assert!(
+            Cli::try_parse_from(full).is_err(),
+            "--remove-many-tags and --remove-all-tags must be mutually exclusive"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // CLI argument parsing — Create subcommand
+    // -----------------------------------------------------------------------
+
+    /// Helper: parse a `BugCommand::Create` from CLI tokens and return the variant.
+    fn parse_create_cmd(args: &[&str]) -> BugCommand {
+        let full: Vec<&str> = std::iter::once("lpcli")
+            .chain(std::iter::once("bug"))
+            .chain(std::iter::once("create"))
+            .chain(args.iter().copied())
+            .collect();
+        let cli = Cli::try_parse_from(full).expect("CLI parsing failed");
+        match cli.command {
+            Command::Bug(cmd) => cmd,
+            _ => panic!("Expected Bug command"),
+        }
+    }
+
+    #[test]
+    fn cli_create_bug_basic() {
+        let cmd = parse_create_cmd(&[
+            "--target",
+            "ubuntu",
+            "--package",
+            "curl",
+            "--title",
+            "crash on boot",
+            "--description",
+            "detailed description",
+        ]);
+        let BugCommand::Create {
+            target,
+            package,
+            title,
+            description,
+            attachment_file,
+            attachment_url,
+            attachment_description,
+            attachment_type,
+        } = cmd
+        else {
+            panic!("Expected Create variant");
+        };
+        assert_eq!(target, "ubuntu");
+        assert_eq!(package, Some("curl".to_string()));
+        assert_eq!(title, "crash on boot");
+        assert_eq!(description, "detailed description");
+        assert!(attachment_file.is_none());
+        assert!(attachment_url.is_none());
+        assert!(attachment_description.is_none());
+        assert!(attachment_type.is_none());
+    }
+
+    #[test]
+    fn cli_create_bug_with_attachment_file() {
+        let cmd = parse_create_cmd(&[
+            "-t",
+            "launchpad",
+            "-T",
+            "new bug",
+            "-d",
+            "some issue",
+            "-f",
+            "/tmp/patch.diff",
+            "--attachment-description",
+            "fix for crash",
+            "-a",
+            "Patch",
+        ]);
+        let BugCommand::Create {
+            target,
+            package,
+            title,
+            description,
+            attachment_file,
+            attachment_url,
+            attachment_description,
+            attachment_type,
+        } = cmd
+        else {
+            panic!("Expected Create variant");
+        };
+        assert_eq!(target, "launchpad");
+        assert!(package.is_none());
+        assert_eq!(title, "new bug");
+        assert_eq!(description, "some issue");
+        assert_eq!(attachment_file, Some("/tmp/patch.diff".to_string()));
+        assert!(attachment_url.is_none());
+        assert_eq!(attachment_description, Some("fix for crash".to_string()));
+        assert_eq!(attachment_type, Some("Patch".to_string()));
+    }
+
+    #[test]
+    fn cli_create_bug_with_attachment_url() {
+        let cmd = parse_create_cmd(&[
+            "-T",
+            "new bug",
+            "-d",
+            "some issue",
+            "-u",
+            "https://example.com/log.txt",
+        ]);
+        let BugCommand::Create {
+            target,
+            package,
+            title,
+            description,
+            attachment_file,
+            attachment_url,
+            attachment_description,
+            attachment_type,
+        } = cmd
+        else {
+            panic!("Expected Create variant");
+        };
+        assert_eq!(target, "ubuntu"); // default value
+        assert!(package.is_none());
+        assert_eq!(title, "new bug");
+        assert_eq!(description, "some issue");
+        assert!(attachment_file.is_none());
+        assert_eq!(
+            attachment_url,
+            Some("https://example.com/log.txt".to_string())
+        );
+        assert!(attachment_description.is_none());
+        assert!(attachment_type.is_none());
+    }
 }
 
 #[test]
@@ -3930,6 +4039,7 @@ fn format_size_binary_prefixes() {
 // only to exercise argument parsing; no API calls are made in these tests.
 // -----------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 #[test]
 fn cli_add_task_with_remote_bug_and_tracker() {
     let full = [
@@ -3966,6 +4076,7 @@ fn cli_add_task_with_remote_bug_and_tracker() {
     assert_eq!(remote_bug.as_deref(), Some("12345"));
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn cli_link_remote_full() {
     let full = [
@@ -4007,6 +4118,7 @@ fn cli_link_remote_full() {
     assert!(task_url.is_none());
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn cli_link_remote_aliases() {
     for alias in &["link-remote", "link-task"] {
@@ -4039,6 +4151,7 @@ fn cli_link_remote_aliases() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn cli_unlink_remote() {
     let full = [
@@ -4112,6 +4225,7 @@ fn cli_remote_bug_trackers_rejects_zero_limit() {
     assert!(result.is_err(), "the limit must be positive");
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn remote_link_failures_include_all_targets_and_missing_self_link() {
     let failures = vec![
@@ -4129,6 +4243,7 @@ fn remote_link_failures_include_all_targets_and_missing_self_link() {
     assert!(message.contains("new task has no self_link"));
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn no_remote_link_failures_preserve_success() {
     assert!(remote_link_failure_error(42, &[]).is_none());
@@ -4158,162 +4273,172 @@ fn make_test_task(
     }
 }
 
-#[test]
-fn find_task_to_link_by_task_url() {
-    let t1 = make_test_task(
-        "https://api.launchpad.net/devel/ubuntu/+source/curl/+bug/42",
-        "https://api.launchpad.net/devel/ubuntu/+source/curl",
-        "curl (Ubuntu)",
-        None,
-    );
-    let t2 = make_test_task(
-        "https://api.launchpad.net/devel/debian/+source/curl/+bug/42",
-        "https://api.launchpad.net/devel/debian/+source/curl",
-        "curl (Debian)",
-        None,
-    );
-    let tasks = vec![t1, t2];
-    let selector = TaskLinkSelector {
-        task_url: Some("https://api.launchpad.net/devel/debian/+source/curl/+bug/42".to_string()),
-        ..Default::default()
-    };
-    let found = find_task_to_link(&tasks, 42, &selector).expect("Should find task by url");
+#[cfg(feature = "authentication")]
+mod find_task_to_link_tests {
+    use super::*;
 
-    assert_eq!(
-        found.self_link.as_deref(),
-        Some("https://api.launchpad.net/devel/debian/+source/curl/+bug/42")
-    );
-}
+    #[test]
+    fn find_task_to_link_by_task_url() {
+        let t1 = make_test_task(
+            "https://api.launchpad.net/devel/ubuntu/+source/curl/+bug/42",
+            "https://api.launchpad.net/devel/ubuntu/+source/curl",
+            "curl (Ubuntu)",
+            None,
+        );
+        let t2 = make_test_task(
+            "https://api.launchpad.net/devel/debian/+source/curl/+bug/42",
+            "https://api.launchpad.net/devel/debian/+source/curl",
+            "curl (Debian)",
+            None,
+        );
+        let tasks = vec![t1, t2];
+        let selector = TaskLinkSelector {
+            task_url: Some(
+                "https://api.launchpad.net/devel/debian/+source/curl/+bug/42".to_string(),
+            ),
+            ..Default::default()
+        };
+        let found = find_task_to_link(&tasks, 42, &selector).expect("Should find task by url");
 
-#[test]
-fn find_task_to_link_by_target_and_distro() {
-    let t1 = make_test_task(
-        "https://api.launchpad.net/devel/ubuntu/+source/curl/+bug/42",
-        "https://api.launchpad.net/devel/ubuntu/+source/curl",
-        "curl (Ubuntu)",
-        None,
-    );
-    let t2 = make_test_task(
-        "https://api.launchpad.net/devel/debian/+source/curl/+bug/42",
-        "https://api.launchpad.net/devel/debian/+source/curl",
-        "curl (Debian)",
-        None,
-    );
-    let tasks = vec![t1, t2];
-    let selector = TaskLinkSelector {
-        target: Some("debian".to_string()),
-        ..Default::default()
-    };
-    let found = find_task_to_link(&tasks, 42, &selector).expect("Should find debian task");
+        assert_eq!(
+            found.self_link.as_deref(),
+            Some("https://api.launchpad.net/devel/debian/+source/curl/+bug/42")
+        );
+    }
 
-    assert_eq!(
-        found.bug_target_display_name.as_deref(),
-        Some("curl (Debian)")
-    );
-}
+    #[test]
+    fn find_task_to_link_by_target_and_distro() {
+        let t1 = make_test_task(
+            "https://api.launchpad.net/devel/ubuntu/+source/curl/+bug/42",
+            "https://api.launchpad.net/devel/ubuntu/+source/curl",
+            "curl (Ubuntu)",
+            None,
+        );
+        let t2 = make_test_task(
+            "https://api.launchpad.net/devel/debian/+source/curl/+bug/42",
+            "https://api.launchpad.net/devel/debian/+source/curl",
+            "curl (Debian)",
+            None,
+        );
+        let tasks = vec![t1, t2];
+        let selector = TaskLinkSelector {
+            target: Some("debian".to_string()),
+            ..Default::default()
+        };
+        let found = find_task_to_link(&tasks, 42, &selector).expect("Should find debian task");
 
-#[test]
-fn find_task_to_link_prefers_series_less() {
-    let t1 = make_test_task(
-        "https://api.launchpad.net/devel/ubuntu/+source/curl/+bug/42",
-        "https://api.launchpad.net/devel/ubuntu/+source/curl",
-        "curl (Ubuntu)",
-        None,
-    );
-    let t2 = make_test_task(
-        "https://api.launchpad.net/devel/ubuntu/noble/+source/curl/+bug/42",
-        "https://api.launchpad.net/devel/ubuntu/noble/+source/curl",
-        "curl (Ubuntu Noble)",
-        None,
-    );
-    let tasks = vec![t1, t2];
-    let selector = TaskLinkSelector {
-        target: Some("curl".to_string()),
-        ..Default::default()
-    };
-    let found = find_task_to_link(&tasks, 42, &selector).expect("Should prefer series-less task");
+        assert_eq!(
+            found.bug_target_display_name.as_deref(),
+            Some("curl (Debian)")
+        );
+    }
 
-    assert_eq!(
-        found.bug_target_display_name.as_deref(),
-        Some("curl (Ubuntu)")
-    );
-}
+    #[test]
+    fn find_task_to_link_prefers_series_less() {
+        let t1 = make_test_task(
+            "https://api.launchpad.net/devel/ubuntu/+source/curl/+bug/42",
+            "https://api.launchpad.net/devel/ubuntu/+source/curl",
+            "curl (Ubuntu)",
+            None,
+        );
+        let t2 = make_test_task(
+            "https://api.launchpad.net/devel/ubuntu/noble/+source/curl/+bug/42",
+            "https://api.launchpad.net/devel/ubuntu/noble/+source/curl",
+            "curl (Ubuntu Noble)",
+            None,
+        );
+        let tasks = vec![t1, t2];
+        let selector = TaskLinkSelector {
+            target: Some("curl".to_string()),
+            ..Default::default()
+        };
+        let found =
+            find_task_to_link(&tasks, 42, &selector).expect("Should prefer series-less task");
 
-#[test]
-fn find_task_to_link_with_series() {
-    let t1 = make_test_task(
-        "https://api.launchpad.net/devel/ubuntu/+source/curl/+bug/42",
-        "https://api.launchpad.net/devel/ubuntu/+source/curl",
-        "curl (Ubuntu)",
-        None,
-    );
-    let t2 = make_test_task(
-        "https://api.launchpad.net/devel/ubuntu/noble/+source/curl/+bug/42",
-        "https://api.launchpad.net/devel/ubuntu/noble/+source/curl",
-        "curl (Ubuntu Noble)",
-        None,
-    );
-    let tasks = vec![t1, t2];
-    let selector = TaskLinkSelector {
-        target: Some("curl".to_string()),
-        series: Some("noble".to_string()),
-        ..Default::default()
-    };
-    let found = find_task_to_link(&tasks, 42, &selector).expect("Should match noble series");
+        assert_eq!(
+            found.bug_target_display_name.as_deref(),
+            Some("curl (Ubuntu)")
+        );
+    }
 
-    assert_eq!(
-        found.bug_target_display_name.as_deref(),
-        Some("curl (Ubuntu Noble)")
-    );
-}
+    #[test]
+    fn find_task_to_link_with_series() {
+        let t1 = make_test_task(
+            "https://api.launchpad.net/devel/ubuntu/+source/curl/+bug/42",
+            "https://api.launchpad.net/devel/ubuntu/+source/curl",
+            "curl (Ubuntu)",
+            None,
+        );
+        let t2 = make_test_task(
+            "https://api.launchpad.net/devel/ubuntu/noble/+source/curl/+bug/42",
+            "https://api.launchpad.net/devel/ubuntu/noble/+source/curl",
+            "curl (Ubuntu Noble)",
+            None,
+        );
+        let tasks = vec![t1, t2];
+        let selector = TaskLinkSelector {
+            target: Some("curl".to_string()),
+            series: Some("noble".to_string()),
+            ..Default::default()
+        };
+        let found = find_task_to_link(&tasks, 42, &selector).expect("Should match noble series");
 
-#[test]
-fn find_task_to_link_ambiguous_fails() {
-    let t1 = make_test_task(
-        "https://api.launchpad.net/devel/ubuntu/+source/curl/+bug/42",
-        "https://api.launchpad.net/devel/ubuntu/+source/curl",
-        "curl (Ubuntu)",
-        None,
-    );
-    let t2 = make_test_task(
-        "https://api.launchpad.net/devel/debian/+source/curl/+bug/42",
-        "https://api.launchpad.net/devel/debian/+source/curl",
-        "curl (Debian)",
-        None,
-    );
-    let tasks = vec![t1, t2];
-    let selector = TaskLinkSelector {
-        package: Some("curl".to_string()),
-        ..Default::default()
-    };
-    let res = find_task_to_link(&tasks, 42, &selector);
-    assert!(res.is_err());
-}
+        assert_eq!(
+            found.bug_target_display_name.as_deref(),
+            Some("curl (Ubuntu Noble)")
+        );
+    }
 
-#[test]
-fn find_task_to_link_not_found_fails() {
-    let t1 = make_test_task(
-        "https://api.launchpad.net/devel/ubuntu/+source/curl/+bug/42",
-        "https://api.launchpad.net/devel/ubuntu/+source/curl",
-        "curl (Ubuntu)",
-        None,
-    );
-    let tasks = vec![t1];
-    let selector = TaskLinkSelector {
-        target: Some("debian".to_string()),
-        ..Default::default()
-    };
-    let res = find_task_to_link(&tasks, 42, &selector);
-    assert!(res.is_err());
+    #[test]
+    fn find_task_to_link_ambiguous_fails() {
+        let t1 = make_test_task(
+            "https://api.launchpad.net/devel/ubuntu/+source/curl/+bug/42",
+            "https://api.launchpad.net/devel/ubuntu/+source/curl",
+            "curl (Ubuntu)",
+            None,
+        );
+        let t2 = make_test_task(
+            "https://api.launchpad.net/devel/debian/+source/curl/+bug/42",
+            "https://api.launchpad.net/devel/debian/+source/curl",
+            "curl (Debian)",
+            None,
+        );
+        let tasks = vec![t1, t2];
+        let selector = TaskLinkSelector {
+            package: Some("curl".to_string()),
+            ..Default::default()
+        };
+        let res = find_task_to_link(&tasks, 42, &selector);
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn find_task_to_link_not_found_fails() {
+        let t1 = make_test_task(
+            "https://api.launchpad.net/devel/ubuntu/+source/curl/+bug/42",
+            "https://api.launchpad.net/devel/ubuntu/+source/curl",
+            "curl (Ubuntu)",
+            None,
+        );
+        let tasks = vec![t1];
+        let selector = TaskLinkSelector {
+            target: Some("debian".to_string()),
+            ..Default::default()
+        };
+        let res = find_task_to_link(&tasks, 42, &selector);
+        assert!(res.is_err());
+    }
 }
 // Remote bug linking / tracker registration — test additions. Compact argv
 // strings are split on ASCII whitespace; values with embedded whitespace
 // (title/summary/name, bad-whitespace refs) keep explicit argv form.
 
+#[cfg(feature = "authentication")]
 use TrackerType::{Debbugs, Github, Gitlab, GoogleCode};
 
 const WATCH_LINKED_URL: &str = "https://api.launchpad.net/devel/bugs/2174521/+watch/167246";
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[test]
 fn cli_link_remote_github_shorthand_and_explicit_pair_parse() {
@@ -4342,6 +4467,7 @@ fn cli_link_remote_github_shorthand_and_explicit_pair_parse() {
     assert!(github.is_none());
 }
 
+#[cfg(feature = "authentication")]
 #[test]
 fn cli_link_remote_github_group_conflicts() {
     // --github and the --bug-tracker/--remote-bug pair are mutually
@@ -4376,6 +4502,7 @@ fn cli_link_remote_github_group_conflicts() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[test]
 fn cli_link_remote_github_ref_grammar() {
@@ -4534,40 +4661,42 @@ mod output_layer {
 
     #[test]
     fn structured_formats_are_usage_errors_for_unported_commands() {
-        for (format, argv) in [
+        let unsupported = [
             ("json", &["lpcli", "--format", "json", "skills"][..]),
-            ("tsv", &["lpcli", "--format", "tsv", "skills"]),
+            ("tsv", &["lpcli", "--format", "tsv", "skills"][..]),
             (
                 "tsv",
-                &["lpcli", "--format", "tsv", "bug", "show", "--bug-id", "1"],
+                &["lpcli", "--format", "tsv", "bug", "show", "--bug-id", "1"][..],
             ),
-            ("tsv", &["lpcli", "--format", "tsv", "package", "distro"]),
             (
                 "tsv",
-                &["lpcli", "--format", "tsv", "hardware-token", "clear-cache"],
+                &["lpcli", "--format", "tsv", "package", "distro"][..],
             ),
-        ] {
-            {
-                let cli = Cli::try_parse_from(argv).unwrap();
-                let error = validate_cli(&cli).unwrap_err();
-                assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
-                assert_eq!(error.exit_code(), 2);
-                let message = error.to_string();
-                assert!(message.contains(&format!("--format {format}")), "{message}");
-                assert!(message.contains("rich or --format plain"), "{message}");
-            }
+            #[cfg(feature = "authentication")]
+            (
+                "tsv",
+                &["lpcli", "--format", "tsv", "hardware-token", "clear-cache"][..],
+            ),
+        ];
+        for (format, argv) in unsupported {
+            let cli = Cli::try_parse_from(argv).unwrap();
+            let error = validate_cli(&cli).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+            assert_eq!(error.exit_code(), 2);
+            let message = error.to_string();
+            assert!(message.contains(&format!("--format {format}")), "{message}");
+            assert!(message.contains("rich or --format plain"), "{message}");
         }
         for format in ["rich", "plain"] {
             let cli = Cli::try_parse_from(["lpcli", "--format", format, "bug", "show", "-b", "1"])
                 .unwrap();
             validate_cli(&cli).unwrap();
         }
-        for argv in [
+        let supported = [
             &["lpcli", "--format", "json", "status"][..],
-            &["lpcli", "--format", "json", "bug", "show", "-b", "1"],
-            &["lpcli", "--format", "json", "package", "list-series"],
-            &["lpcli", "--format", "json", "hardware-token", "clear-cache"],
-            &["lpcli", "--format", "tsv", "bug", "search"],
+            &["lpcli", "--format", "json", "bug", "show", "-b", "1"][..],
+            &["lpcli", "--format", "json", "package", "list-series"][..],
+            &["lpcli", "--format", "tsv", "bug", "search"][..],
             &[
                 "lpcli",
                 "--public",
@@ -4575,8 +4704,11 @@ mod output_layer {
                 "json",
                 "bug",
                 "remote-bug-trackers",
-            ],
-        ] {
+            ][..],
+            #[cfg(feature = "authentication")]
+            &["lpcli", "--format", "json", "hardware-token", "clear-cache"][..],
+        ];
+        for argv in supported {
             validate_cli(&Cli::try_parse_from(argv).unwrap()).unwrap();
         }
     }
@@ -4874,6 +5006,7 @@ mod output_layer {
 
     // -- status --------------------------------------------------------------
 
+    #[cfg(feature = "authentication")]
     fn online() -> status::ServerStatus {
         status::ServerStatus {
             reachable: true,
@@ -4883,6 +5016,7 @@ mod output_layer {
         }
     }
 
+    #[cfg(feature = "authentication")]
     fn offline() -> status::ServerStatus {
         status::ServerStatus {
             reachable: false,
@@ -4892,6 +5026,7 @@ mod output_layer {
         }
     }
 
+    #[cfg(feature = "authentication")]
     fn auth(
         logged_in: bool,
         username: Option<&str>,
@@ -4901,9 +5036,11 @@ mod output_layer {
             logged_in,
             username: username.map(str::to_string),
             hardware_account: hardware_account.map(str::to_string),
+            hardware_error: None,
         }
     }
 
+    #[cfg(feature = "authentication")]
     #[test]
     fn status_renders_in_every_mode() {
         for (name, server, auth) in [
@@ -4920,6 +5057,7 @@ mod output_layer {
         }
     }
 
+    #[cfg(feature = "authentication")]
     #[test]
     fn status_json_is_lpcli_defined_and_never_contains_credentials() {
         let report = status_report(&online(), &auth(true, Some("~someone"), None));
@@ -4955,6 +5093,41 @@ mod output_layer {
             }
         }
     }
+
+    #[cfg(feature = "authentication")]
+    #[test]
+    fn status_reports_hardware_grant_load_error_without_classic_fallback() {
+        let auth = status::AuthStatus {
+            logged_in: false,
+            username: None,
+            hardware_account: None,
+            hardware_error: Some("Corrupt hardware grant JSON".into()),
+        };
+        let report = status_report(&online(), &auth);
+        assert_eq!(
+            report.json["lpcli"]["authentication"],
+            serde_json::json!({
+                "credentials": "hardware_token",
+                "account": null,
+                "verified": false,
+                "error": "Corrupt hardware grant JSON",
+            })
+        );
+        let plain = render(&report, OutputMode::Plain);
+        assert!(
+            plain.contains("Hardware-bound grant could not be loaded."),
+            "{plain}"
+        );
+        assert!(
+            plain.contains("Reason: Corrupt hardware grant JSON"),
+            "{plain}"
+        );
+        let rich = render(&report, OutputMode::Rich);
+        assert!(
+            rich.contains("Hardware-bound grant could not be loaded."),
+            "{rich}"
+        );
+    }
 }
 
 #[rustfmt::skip]
@@ -4977,9 +5150,13 @@ fn bug_task_display_name_prefers_display_name_then_target_link_then_self_link() 
     assert_eq!(bug_task_display_name(&task), "unknown task", "all-absent fields fall back to a stable placeholder");
 }
 
-#[rustfmt::skip]
-#[test]
-fn cli_bug_tracker_create_parses_options() {
+#[cfg(feature = "authentication")]
+mod tracker_create_tests {
+    use super::*;
+
+    #[rustfmt::skip]
+    #[test]
+    fn cli_bug_tracker_create_parses_options() {
     // Without --type parsing succeeds and leaves the type unset (inference
     // happens in validate_cli/resolve_tracker_create); the optional metadata
     // parses as given (whitespace values keep explicit argv); required
@@ -5009,7 +5186,7 @@ fn cli_bug_tracker_create_parses_options() {
     }
 }
 
-#[rustfmt::skip]
+    #[rustfmt::skip]
 #[test]
 fn cli_bug_tracker_create_type_aliases_map_to_launchpad_strings() {
     // Every CLI alias parses to the expected enum variant whose
@@ -5047,7 +5224,7 @@ fn cli_bug_tracker_create_type_aliases_map_to_launchpad_strings() {
     assert_eq!(TrackerType::Github.launchpad_name(), bugs::BUG_TRACKER_TYPE_GITHUB);
 }
 
-#[rustfmt::skip]
+    #[rustfmt::skip]
 #[test]
 fn resolve_tracker_create_inference_and_name_rules() {
     // A canonical GitHub issues URL (owner/repo case-insensitive) infers
@@ -5102,7 +5279,7 @@ fn resolve_tracker_create_inference_and_name_rules() {
     assert!(validate_cli(&cli).is_err(), "invalid names must fail validation");
 }
 
-#[rustfmt::skip]
+    #[rustfmt::skip]
 #[test]
 fn resolve_tracker_create_github_host_rules() {
     // --type github requires the canonical issues form; another type on a
@@ -5146,7 +5323,7 @@ fn resolve_tracker_create_github_host_rules() {
     }
 }
 
-#[rustfmt::skip]
+    #[rustfmt::skip]
 #[test]
 fn tracker_create_base_url_rejections_and_self_hosted_ports() {
     // Malformed base URLs (including embedded credentials) are rejected by
@@ -5188,7 +5365,7 @@ fn tracker_create_base_url_rejections_and_self_hosted_ports() {
     }
 }
 
-#[rustfmt::skip]
+    #[rustfmt::skip]
 #[test]
 fn format_ensure_tracker_result_prints_returned_identity_and_state() {
     // The printed identity comes from the returned entry, not the request,
@@ -5213,21 +5390,22 @@ fn format_ensure_tracker_result_prints_returned_identity_and_state() {
     );
 }
 
-#[rustfmt::skip]
+    #[rustfmt::skip]
 #[test]
 fn format_ensure_tracker_result_survives_missing_fields() {
     let lines = format_ensure_tracker_result(&bugs::BugTracker::default(), true);
     assert!(lines.join("\n").contains("(unknown name)"), "a nameless returned tracker must still produce readable output");
 }
 
-#[rustfmt::skip]
-#[test]
-fn watch_url_line_prints_url_and_stays_visible_when_missing() {
-    // The final watch URL is printed unconditionally for both link forms: a
-    // missing URL must stay visible rather than be silently skipped.
-    let watch = bugs::BugWatch { url: Some("https://github.com/canonical/apport/issues/658".to_string()), ..Default::default() };
-    assert_eq!(watch_url_line(&watch), "  URL: https://github.com/canonical/apport/issues/658");
-    assert!(watch_url_line(&bugs::BugWatch::default()).contains("no watch URL"), "a missing watch URL must stay visible");
+    #[rustfmt::skip]
+    #[test]
+    fn watch_url_line_prints_url_and_stays_visible_when_missing() {
+        // The final watch URL is printed unconditionally for both link forms: a
+        // missing URL must stay visible rather than be silently skipped.
+        let watch = bugs::BugWatch { url: Some("https://github.com/canonical/apport/issues/658".to_string()), ..Default::default() };
+        assert_eq!(watch_url_line(&watch), "  URL: https://github.com/canonical/apport/issues/658");
+        assert!(watch_url_line(&bugs::BugWatch::default()).contains("no watch URL"), "a missing watch URL must stay visible");
+    }
 }
 
 #[rustfmt::skip]
@@ -5275,9 +5453,398 @@ fn cli_bug_watches_and_tasks_short_bug_id_flags() {
     assert_eq!(bug_id, 2174521);
 }
 
-#[rustfmt::skip]
+// -----------------------------------------------------------------------
+// bug search
+// -----------------------------------------------------------------------
+
+/// `bug search --assignee` (or `-a`) is carried through to the search
+/// parameters, with or without the leading `~`, or as an API person URL.
 #[test]
-fn find_task_to_link_without_selector_auto_links_single_task() {
+fn cli_bug_search_accepts_assignee() {
+    let long = Cli::try_parse_from(["lpcli", "bug", "search", "--assignee", "enr0n"]).unwrap();
+    validate_cli(&long).unwrap();
+    let Command::Bug(BugCommand::Search { assignee, .. }) = long.command else {
+        panic!("expected search");
+    };
+    assert_eq!(assignee.as_deref(), Some("enr0n"));
+
+    let short = Cli::try_parse_from(["lpcli", "bug", "search", "-a", "~enr0n"]).unwrap();
+    validate_cli(&short).unwrap();
+    let Command::Bug(BugCommand::Search { assignee, .. }) = short.command else {
+        panic!("expected search");
+    };
+    assert_eq!(assignee.as_deref(), Some("~enr0n"));
+
+    let url_cli = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "search",
+        "--assignee",
+        "https://api.launchpad.net/devel/~enr0n",
+    ])
+    .unwrap();
+    validate_cli(&url_cli).unwrap();
+
+    let unfiltered = Cli::try_parse_from(["lpcli", "bug", "search"]).unwrap();
+    validate_cli(&unfiltered).unwrap();
+    let Command::Bug(BugCommand::Search { assignee, .. }) = unfiltered.command else {
+        panic!("expected search");
+    };
+    assert!(assignee.is_none());
+}
+
+/// `bug search --status` is repeatable, accepts comma-separated lists with
+/// optional whitespace around commas, matches case-insensitively with
+/// Launchpad display spellings, and accepts the two search-only filters.
+#[test]
+fn cli_bug_search_accepts_repeated_and_comma_separated_statuses() {
+    fn display(statuses: &[BugSearchStatus]) -> Vec<String> {
+        statuses.iter().map(ToString::to_string).collect()
+    }
+
+    let repeated = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "search",
+        "--status",
+        "confirmed",
+        "--status",
+        "in-progress",
+    ])
+    .unwrap();
+    let Command::Bug(BugCommand::Search { status, .. }) = repeated.command else {
+        panic!("expected search");
+    };
+    assert_eq!(display(&status), ["Confirmed", "In Progress"]);
+
+    let comma_with_spaces = Cli::try_parse_from([
+        "lpcli",
+        "bug",
+        "search",
+        "--status",
+        "new, confirmed, In Progress, Won't Fix",
+    ])
+    .unwrap();
+    let Command::Bug(BugCommand::Search { status, .. }) = comma_with_spaces.command else {
+        panic!("expected search");
+    };
+    assert_eq!(
+        display(&status),
+        ["New", "Confirmed", "In Progress", "Won't Fix"]
+    );
+
+    let all_15 = [
+        ("new", "New"),
+        ("incomplete", "Incomplete"),
+        ("opinion", "Opinion"),
+        ("invalid", "Invalid"),
+        ("wont-fix", "Won't Fix"),
+        ("expired", "Expired"),
+        ("confirmed", "Confirmed"),
+        ("triaged", "Triaged"),
+        ("in-progress", "In Progress"),
+        ("deferred", "Deferred"),
+        ("fix-committed", "Fix Committed"),
+        ("fix-released", "Fix Released"),
+        ("does-not-exist", "Does Not Exist"),
+        ("incomplete-with-response", "Incomplete (with response)"),
+        ("Incomplete (with response)", "Incomplete (with response)"),
+        (
+            "incomplete-without-response",
+            "Incomplete (without response)",
+        ),
+        (
+            "Incomplete (without response)",
+            "Incomplete (without response)",
+        ),
+    ];
+    for (input, expected) in all_15 {
+        let parsed = Cli::try_parse_from(["lpcli", "bug", "search", "--status", input])
+            .unwrap_or_else(|e| {
+                panic!("'{input}' must parse for bug search: {e}");
+            });
+        let Command::Bug(BugCommand::Search { status, .. }) = parsed.command else {
+            panic!("expected search");
+        };
+        assert_eq!(display(&status), [expected], "input '{input}'");
+    }
+
+    let unfiltered = Cli::try_parse_from(["lpcli", "bug", "search"]).unwrap();
+    let Command::Bug(BugCommand::Search { status, .. }) = unfiltered.command else {
+        panic!("expected search");
+    };
+    assert!(status.is_empty());
+}
+
+/// An unknown or empty search status is a usage error (exit code 2), not a
+/// Launchpad 400.
+#[test]
+fn cli_bug_search_rejects_unknown_status() {
+    for invalid in [
+        "In-Progressing",
+        "unknown",
+        "Unknown",
+        "",
+        "   ",
+        "confirmed,",
+    ] {
+        let error =
+            Cli::try_parse_from(["lpcli", "bug", "search", "--status", invalid]).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::InvalidValue,
+            "input '{invalid}'"
+        );
+        assert_eq!(error.exit_code(), 2, "input '{invalid}'");
+    }
+}
+
+// -----------------------------------------------------------------------
+// bug status vocabulary
+// -----------------------------------------------------------------------
+
+#[cfg(feature = "authentication")]
+mod bug_status_vocabulary_tests {
+    use super::*;
+
+    /// Every documented spelling of a status selects the same variant, and the
+    /// display form sent to Launchpad is unchanged.
+    #[test]
+    fn cli_bug_status_accepts_kebab_and_launchpad_spellings() {
+        let cases: &[(&[&str], BugTaskStatus, &str)] = &[
+            (
+                &["incomplete", "Incomplete", "INCOMPLETE"],
+                BugTaskStatus::Incomplete,
+                "Incomplete",
+            ),
+            (
+                &[
+                    "in-progress",
+                    "In-Progress",
+                    "IN-PROGRESS",
+                    "in progress",
+                    "In Progress",
+                ],
+                BugTaskStatus::InProgress,
+                "In Progress",
+            ),
+            (
+                &["deferred", "Deferred", "DEFERRED"],
+                BugTaskStatus::Deferred,
+                "Deferred",
+            ),
+            (
+                &[
+                    "fix-committed",
+                    "Fix-Committed",
+                    "fix committed",
+                    "Fix Committed",
+                ],
+                BugTaskStatus::FixCommitted,
+                "Fix Committed",
+            ),
+            (
+                &["wont-fix", "Wont-Fix", "won't fix", "Won't Fix", "WONT FIX"],
+                BugTaskStatus::WontFix,
+                "Won't Fix",
+            ),
+            (
+                &["fix released", "Fix Released"],
+                BugTaskStatus::FixReleased,
+                "Fix Released",
+            ),
+            (
+                &["does-not-exist", "does not exist", "Does Not Exist"],
+                BugTaskStatus::DoesNotExist,
+                "Does Not Exist",
+            ),
+        ];
+        for &(spellings, expected, display) in cases {
+            for spelling in spellings {
+                let cli = Cli::try_parse_from([
+                    "lpcli",
+                    "bug",
+                    "set-status",
+                    "--bug-id",
+                    "1",
+                    "--target",
+                    "curl",
+                    "--series",
+                    "noble",
+                    "--status",
+                    spelling,
+                ])
+                .unwrap_or_else(|error| panic!("'{spelling}' must parse for set-status: {error}"));
+                let Command::Bug(BugCommand::SetStatus { status, .. }) = cli.command else {
+                    panic!("expected set-status");
+                };
+                assert_eq!(status, expected, "spelling '{spelling}'");
+                assert_eq!(status.to_string(), display, "spelling '{spelling}'");
+                assert_eq!(bugs::BugTaskStatus::from(status).to_string(), display);
+
+                let add_cli = Cli::try_parse_from([
+                    "lpcli", "bug", "add-task", "--bug-id", "1", "--status", spelling,
+                ])
+                .unwrap_or_else(|error| panic!("'{spelling}' must parse for add-task: {error}"));
+                let Command::Bug(BugCommand::AddTask {
+                    status: Some(status),
+                    ..
+                }) = add_cli.command
+                else {
+                    panic!("expected add-task with status");
+                };
+                assert_eq!(status, expected, "add-task spelling '{spelling}'");
+            }
+        }
+        assert!(crate::output::status_style("Does Not Exist").is_some());
+    }
+
+    /// Every writable `bug_task` status Launchpad defines accepts its kebab-case
+    /// spelling and maps to the exact Launchpad API string.
+    #[test]
+    fn cli_bug_status_accepts_every_launchpad_status() {
+        let launchpad = [
+            ("new", BugTaskStatus::New, "New"),
+            ("incomplete", BugTaskStatus::Incomplete, "Incomplete"),
+            ("opinion", BugTaskStatus::Opinion, "Opinion"),
+            ("invalid", BugTaskStatus::Invalid, "Invalid"),
+            ("wont-fix", BugTaskStatus::WontFix, "Won't Fix"),
+            ("expired", BugTaskStatus::Expired, "Expired"),
+            ("confirmed", BugTaskStatus::Confirmed, "Confirmed"),
+            ("triaged", BugTaskStatus::Triaged, "Triaged"),
+            ("in-progress", BugTaskStatus::InProgress, "In Progress"),
+            ("deferred", BugTaskStatus::Deferred, "Deferred"),
+            (
+                "fix-committed",
+                BugTaskStatus::FixCommitted,
+                "Fix Committed",
+            ),
+            ("fix-released", BugTaskStatus::FixReleased, "Fix Released"),
+            (
+                "does-not-exist",
+                BugTaskStatus::DoesNotExist,
+                "Does Not Exist",
+            ),
+        ];
+        for (name, expected, display) in launchpad {
+            let cli = Cli::try_parse_from([
+                "lpcli", "bug", "add-task", "--bug-id", "1", "--status", name,
+            ])
+            .unwrap_or_else(|error| panic!("'{name}' must parse: {error}"));
+            let Command::Bug(BugCommand::AddTask { status, .. }) = cli.command else {
+                panic!("expected add-task");
+            };
+            let parsed = status.unwrap_or_else(|| panic!("'{name}' must select a status"));
+            assert_eq!(parsed, expected, "'{name}'");
+            assert_eq!(parsed.to_string(), display, "'{name}'");
+            assert_eq!(
+                bugs::BugTaskStatus::from(parsed).to_string(),
+                display,
+                "'{name}'"
+            );
+        }
+    }
+
+    /// Search-only filters and read-only `Unknown` must be rejected locally as
+    /// usage errors (exit code 2) rather than triggering HTTP 400 or partial
+    /// mutations on `bug add-task` / `bug set-status`.
+    #[test]
+    fn cli_bug_status_rejects_search_only_and_unwritable_statuses() {
+        for invalid in [
+            "incomplete-with-response",
+            "Incomplete (with response)",
+            "incomplete-without-response",
+            "Incomplete (without response)",
+            "unknown",
+            "Unknown",
+        ] {
+            let set_err = Cli::try_parse_from([
+                "lpcli",
+                "bug",
+                "set-status",
+                "--bug-id",
+                "1",
+                "--target",
+                "curl",
+                "--series",
+                "noble",
+                "--status",
+                invalid,
+            ])
+            .unwrap_err();
+            assert_eq!(
+                set_err.kind(),
+                clap::error::ErrorKind::InvalidValue,
+                "set-status {invalid}"
+            );
+            assert_eq!(set_err.exit_code(), 2, "set-status {invalid}");
+
+            let add_err = Cli::try_parse_from([
+                "lpcli", "bug", "add-task", "--bug-id", "1", "--status", invalid,
+            ])
+            .unwrap_err();
+            assert_eq!(
+                add_err.kind(),
+                clap::error::ErrorKind::InvalidValue,
+                "add-task {invalid}"
+            );
+            assert_eq!(add_err.exit_code(), 2, "add-task {invalid}");
+        }
+    }
+
+    /// An unknown status is a usage error (exit code 2), not a Launchpad 400.
+    #[test]
+    fn cli_bug_status_rejects_unknown_spelling() {
+        let error = Cli::try_parse_from([
+            "lpcli",
+            "bug",
+            "set-status",
+            "--bug-id",
+            "1",
+            "--target",
+            "curl",
+            "--series",
+            "noble",
+            "--status",
+            "In-Progressing",
+        ])
+        .unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+    }
+}
+
+#[test]
+fn cli_bug_search_rejects_invalid_assignee() {
+    for bad in [
+        "",
+        "   ",
+        "~",
+        "~~enr0n",
+        ".",
+        "..",
+        "a/b",
+        "https://launchpad.net/~enr0n",
+        "https://user:secretpw@api.launchpad.net/devel/~enr0n",
+        "https://evil.example/devel/~enr0n",
+        "https://api.launchpad.net/devel/~enr0n?x=1",
+        "https://api.launchpad.net/devel/bugs/1",
+    ] {
+        let cli = Cli::try_parse_from(["lpcli", "bug", "search", "--assignee", bad]).unwrap();
+        let err = validate_cli(&cli).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue, "{bad:?}");
+        assert_eq!(err.exit_code(), 2, "{bad:?}");
+        let msg = err.to_string();
+        assert!(!msg.contains("secretpw"), "{msg}");
+    }
+}
+
+#[cfg(feature = "authentication")]
+mod bug_text_input_and_link_selector_tests {
+    use super::*;
+
+    #[rustfmt::skip]
+    #[test]
+    fn find_task_to_link_without_selector_auto_links_single_task() {
     // Current intended selection semantics for BOTH link forms: with no
     // selector at all, a single remaining task is auto-selected; multiple
     // candidates are refused rather than guessed between. (Sparse task
@@ -5325,205 +5892,495 @@ fn find_task_to_link_without_selector_auto_links_single_task() {
     assert_eq!(found.bug_target_display_name.as_deref(), Some("apport (Debian)"));
 }
 
-// -----------------------------------------------------------------------
-// bug set-description
-// -----------------------------------------------------------------------
+    // -----------------------------------------------------------------------
+    // bug set-description
+    // -----------------------------------------------------------------------
 
-/// `bug set-description --description` parses the bug id and description text.
-#[test]
-fn cli_bug_set_description_accepts_description_text() {
-    let cli = Cli::try_parse_from([
-        "lpcli",
-        "bug",
-        "set-description",
-        "--bug-id",
-        "2174396",
-        "--description",
-        "Crash when unlocking the session.",
-    ])
-    .unwrap();
-    match cli.command {
-        Command::Bug(BugCommand::SetDescription {
-            bug_id,
-            description,
-            description_file,
-        }) => {
-            assert_eq!(bug_id, 2174396);
+    /// `bug set-description --description` parses the bug id and description text.
+    #[test]
+    fn cli_bug_set_description_accepts_description_text() {
+        let cli = Cli::try_parse_from([
+            "lpcli",
+            "bug",
+            "set-description",
+            "--bug-id",
+            "2174396",
+            "--description",
+            "Crash when unlocking the session.",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Bug(BugCommand::SetDescription {
+                bug_id,
+                description,
+                description_file,
+            }) => {
+                assert_eq!(bug_id, 2174396);
+                assert_eq!(
+                    description.as_deref(),
+                    Some("Crash when unlocking the session.")
+                );
+                assert!(description_file.is_none());
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    /// `bug set-description --description-file` parses the file path.
+    #[test]
+    fn cli_bug_set_description_accepts_description_file() {
+        let cli = Cli::try_parse_from([
+            "lpcli",
+            "bug",
+            "set-description",
+            "-b",
+            "42",
+            "--description-file",
+            "/tmp/description.txt",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Bug(BugCommand::SetDescription {
+                bug_id,
+                description,
+                description_file,
+            }) => {
+                assert_eq!(bug_id, 42);
+                assert!(description.is_none());
+                assert_eq!(description_file.as_deref(), Some("/tmp/description.txt"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    /// `-` is accepted as the `--description-file` value (meaning stdin).
+    #[test]
+    fn cli_bug_set_description_accepts_stdin_marker() {
+        let cli = Cli::try_parse_from([
+            "lpcli",
+            "bug",
+            "set-description",
+            "-b",
+            "42",
+            "--description-file",
+            "-",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Bug(BugCommand::SetDescription {
+                description_file, ..
+            }) => {
+                assert_eq!(description_file.as_deref(), Some("-"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    /// Omitting both `--description` and `--description-file` is an error.
+    #[test]
+    fn cli_bug_set_description_requires_description_or_file() {
+        let err =
+            Cli::try_parse_from(["lpcli", "bug", "set-description", "--bug-id", "42"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    }
+
+    /// `--message-file -` is accepted by `add-comment` and `edit-comment`, and each
+    /// command requires exactly one of `--message` and `--message-file`.
+    #[test]
+    fn cli_bug_comment_text_sources_require_exactly_one() {
+        let add = Cli::try_parse_from([
+            "lpcli",
+            "bug",
+            "add-comment",
+            "-b",
+            "42",
+            "--message-file",
+            "-",
+        ])
+        .unwrap();
+        let Command::Bug(BugCommand::AddComment {
+            message,
+            message_file,
+            ..
+        }) = add.command
+        else {
+            panic!("expected add-comment");
+        };
+        assert!(message.is_none());
+        assert_eq!(message_file.as_deref(), Some("-"));
+
+        let edit = Cli::try_parse_from([
+            "lpcli",
+            "bug",
+            "edit-comment",
+            "-b",
+            "42",
+            "-c",
+            "1",
+            "--message-file",
+            "-",
+        ])
+        .unwrap();
+        let Command::Bug(BugCommand::EditComment {
+            message,
+            message_file,
+            ..
+        }) = edit.command
+        else {
+            panic!("expected edit-comment");
+        };
+        assert!(message.is_none());
+        assert_eq!(message_file.as_deref(), Some("-"));
+
+        for argv in [
+            vec!["lpcli", "bug", "add-comment", "-b", "42"],
+            vec!["lpcli", "bug", "edit-comment", "-b", "42", "-c", "1"],
+        ] {
+            let err = Cli::try_parse_from(&argv).unwrap_err();
             assert_eq!(
-                description.as_deref(),
-                Some("Crash when unlocking the session.")
+                err.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "{argv:?}"
             );
-            assert!(description_file.is_none());
         }
-        other => panic!("unexpected command: {other:?}"),
+        for argv in [
+            vec![
+                "lpcli",
+                "bug",
+                "add-comment",
+                "-b",
+                "42",
+                "-m",
+                "text",
+                "--message-file",
+                "comment.txt",
+            ],
+            vec![
+                "lpcli",
+                "bug",
+                "edit-comment",
+                "-b",
+                "42",
+                "-c",
+                "1",
+                "-m",
+                "text",
+                "--message-file",
+                "comment.txt",
+            ],
+        ] {
+            let err = Cli::try_parse_from(&argv).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{argv:?}"
+            );
+        }
+    }
+
+    /// Passing both `--description` and `--description-file` is an error.
+    #[test]
+    fn cli_bug_set_description_rejects_description_and_file_together() {
+        let err = Cli::try_parse_from([
+            "lpcli",
+            "bug",
+            "set-description",
+            "--bug-id",
+            "42",
+            "--description",
+            "text",
+            "--description-file",
+            "/tmp/description.txt",
+        ])
+        .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    /// `read_text_file` reads the file contents verbatim, including newlines and
+    /// unicode text.
+    #[test]
+    fn read_text_file_reads_file_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("description.txt");
+        std::fs::write(&path, "line one\nline two ✓\n").unwrap();
+
+        let text = read_text_file(path.to_str().unwrap(), "description")
+            .expect("reading the file should succeed");
+        assert_eq!(text, "line one\nline two ✓\n");
+    }
+
+    /// `read_text_file` reports a helpful error naming the path for a missing file
+    /// (mirroring the attachment-reader error pattern).
+    #[test]
+    fn read_text_file_missing_file_is_an_error() {
+        let err = read_text_file("/nonexistent/description.txt", "description").unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Failed to read description file '/nonexistent/description.txt'"),
+            "msg: {msg}"
+        );
+    }
+
+    /// `resolve_new_description` returns the text given via `--description`.
+    #[test]
+    fn resolve_new_description_accepts_text() {
+        let text = resolve_new_description(Some("Updated description.".into()), None)
+            .expect("text should be accepted");
+        assert_eq!(text, "Updated description.");
+    }
+
+    /// `resolve_new_description` reads the file given via `--description-file`.
+    #[test]
+    fn resolve_new_description_reads_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("description.txt");
+        std::fs::write(&path, "description from a file").unwrap();
+
+        let text = resolve_new_description(None, Some(path.to_str().unwrap()))
+            .expect("file input should be accepted");
+        assert_eq!(text, "description from a file");
+    }
+
+    /// `resolve_new_description` rejects an empty `--description` value.
+    #[test]
+    fn resolve_new_description_rejects_empty_text() {
+        let err = resolve_new_description(Some(String::new()), None).unwrap_err();
+        assert!(err.to_string().contains("must not be empty"), "msg: {err}");
+        assert_eq!(err.exit_code(), 2, "{err}");
+    }
+
+    /// `resolve_new_description` rejects a whitespace-only `--description` value.
+    #[test]
+    fn resolve_new_description_rejects_whitespace_only_text() {
+        let err = resolve_new_description(Some("  \n\t".into()), None).unwrap_err();
+        assert!(err.to_string().contains("must not be empty"), "msg: {err}");
+        assert_eq!(err.exit_code(), 2, "{err}");
+    }
+
+    /// `resolve_new_description` rejects an empty description file, so an empty
+    /// pipe or file cannot silently wipe the current description.
+    #[test]
+    fn resolve_new_description_rejects_empty_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.txt");
+        std::fs::write(&path, "").unwrap();
+
+        let err = resolve_new_description(None, Some(path.to_str().unwrap())).unwrap_err();
+        assert!(err.to_string().contains("must not be empty"), "msg: {err}");
+        assert_eq!(err.exit_code(), 2, "{err}");
+    }
+
+    /// `resolve_new_comment` accepts inline `--message` text and reads
+    /// `--message-file` verbatim, including quotes and newlines.
+    #[test]
+    fn resolve_new_comment_accepts_inline_and_file_text() {
+        let inline = resolve_new_comment(Some("It's fixed.".into()), None)
+            .expect("inline text should be accepted");
+        assert_eq!(inline, "It's fixed.");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("comment.txt");
+        std::fs::write(&path, "It's fixed:\n\n  cannot reproduce\n").unwrap();
+        let from_file = resolve_new_comment(None, Some(path.to_str().unwrap()))
+            .expect("file input should be accepted");
+        assert_eq!(from_file, "It's fixed:\n\n  cannot reproduce\n");
+    }
+
+    /// `resolve_new_comment` rejects empty input, so an empty file or pipe cannot
+    /// post or replace a comment with blank text.
+    #[test]
+    fn resolve_new_comment_rejects_empty_text_and_files() {
+        let err = resolve_new_comment(Some(" \n\t".into()), None).unwrap_err();
+        assert!(err.to_string().contains("must not be empty"), "msg: {err}");
+        assert_eq!(err.exit_code(), 2, "{err}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.txt");
+        std::fs::write(&path, "").unwrap();
+        let err = resolve_new_comment(None, Some(path.to_str().unwrap())).unwrap_err();
+        assert!(err.to_string().contains("must not be empty"), "msg: {err}");
+        assert_eq!(err.exit_code(), 2, "{err}");
+
+        // Attachment-only `add-comment` permits an empty comment string.
+        assert_eq!(
+            resolve_new_comment_with_attachment(Some(String::new()), None, true).unwrap(),
+            ""
+        );
+    }
+
+    /// `resolve_new_comment` reports a missing message file by flag-appropriate
+    /// name, not as a description file.
+    #[test]
+    fn resolve_new_comment_missing_file_names_the_comment() {
+        let err = resolve_new_comment(None, Some("/nonexistent/comment.txt")).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Failed to read comment file '/nonexistent/comment.txt'"),
+            "msg: {err}"
+        );
+    }
+
+    /// A `--message-file -` source reads standard input verbatim, quotes included.
+    #[test]
+    fn read_text_source_stdin_dash_reads_comment() {
+        use std::io::Cursor;
+
+        let text = read_text_source("-", "comment", Cursor::new(b"It's piped.\n".to_vec()))
+            .expect("stdin should be accepted");
+        assert_eq!(text, "It's piped.\n");
     }
 }
 
-/// `bug set-description --description-file` parses the file path.
+/// `comment_indexes` falls back to each message's collection position when
+/// Launchpad sends no `index`, and includes deleted comments so later
+/// positions do not shift.
 #[test]
-fn cli_bug_set_description_accepts_description_file() {
-    let cli = Cli::try_parse_from([
-        "lpcli",
-        "bug",
-        "set-description",
-        "-b",
-        "42",
-        "--description-file",
-        "/tmp/description.txt",
-    ])
-    .unwrap();
-    match cli.command {
-        Command::Bug(BugCommand::SetDescription {
-            bug_id,
-            description,
-            description_file,
-        }) => {
-            assert_eq!(bug_id, 42);
-            assert!(description.is_none());
-            assert_eq!(description_file.as_deref(), Some("/tmp/description.txt"));
-        }
-        other => panic!("unexpected command: {other:?}"),
+fn comment_indexes_fall_back_to_collection_position() {
+    let base = "https://api.launchpad.net/devel/bugs/42";
+    let entries = vec![
+        serde_json::json!({"self_link": format!("{base}/comments/0")}),
+        serde_json::json!({
+            "self_link": format!("{base}/comments/1"),
+            "date_deleted": "2026-01-04T00:00:00+00:00",
+        }),
+        serde_json::json!({"self_link": format!("{base}/comments/2")}),
+    ];
+
+    assert_eq!(comment_indexes(&entries), vec![0, 1, 2]);
+}
+
+/// `comment_indexes` prefers an explicit Launchpad `index` member when one is
+/// present, including on a deleted comment.
+#[test]
+fn comment_indexes_prefer_launchpad_index() {
+    let base = "https://api.launchpad.net/devel/bugs/42";
+    let entries = vec![
+        serde_json::json!({"self_link": format!("{base}/comments/0"), "index": 0}),
+        serde_json::json!({
+            "self_link": format!("{base}/comments/7"),
+            "index": 7,
+            "date_deleted": "2026-01-04T00:00:00+00:00",
+        }),
+        serde_json::json!({"self_link": format!("{base}/comments/8"), "index": 8}),
+    ];
+
+    assert_eq!(comment_indexes(&entries), vec![0, 7, 8]);
+}
+
+#[cfg(feature = "authentication")]
+mod bug_bounded_input_and_prepare_tests {
+    use super::*;
+
+    /// `read_text_from_reader` reads stdin-style input verbatim.
+    #[test]
+    fn read_text_from_reader_reads_input() {
+        use std::io::Cursor;
+
+        let text = read_text_from_reader(Cursor::new(b"piped description\n".to_vec()))
+            .expect("reading should succeed");
+        assert_eq!(text, "piped description\n");
     }
-}
 
-/// `-` is accepted as the `--description-file` value (meaning stdin).
-#[test]
-fn cli_bug_set_description_accepts_stdin_marker() {
-    let cli = Cli::try_parse_from([
-        "lpcli",
-        "bug",
-        "set-description",
-        "-b",
-        "42",
-        "--description-file",
-        "-",
-    ])
-    .unwrap();
-    match cli.command {
-        Command::Bug(BugCommand::SetDescription {
-            description_file, ..
-        }) => {
-            assert_eq!(description_file.as_deref(), Some("-"));
-        }
-        other => panic!("unexpected command: {other:?}"),
+    /// `read_text_from_reader` surfaces non-UTF-8 input as an I/O error.
+    #[test]
+    fn read_text_from_reader_rejects_non_utf8() {
+        use std::io::Cursor;
+
+        let err = read_text_from_reader(Cursor::new(vec![0xff, 0xfe, 0x41]))
+            .expect_err("non-UTF-8 input should be an error");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     }
-}
 
-/// Omitting both `--description` and `--description-file` is an error.
-#[test]
-fn cli_bug_set_description_requires_description_or_file() {
-    let err =
-        Cli::try_parse_from(["lpcli", "bug", "set-description", "--bug-id", "42"]).unwrap_err();
-    assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
-}
+    #[test]
+    fn read_text_source_bounded_enforces_size_limit_for_files_and_stdin() {
+        use std::io::Cursor;
 
-/// Passing both `--description` and `--description-file` is an error.
-#[test]
-fn cli_bug_set_description_rejects_description_and_file_together() {
-    let err = Cli::try_parse_from([
-        "lpcli",
-        "bug",
-        "set-description",
-        "--bug-id",
-        "42",
-        "--description",
-        "text",
-        "--description-file",
-        "/tmp/description.txt",
-    ])
-    .unwrap_err();
-    assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
-}
+        let err_stdin =
+            read_text_source_bounded("-", "comment", Cursor::new(b"123456".to_vec()), 5)
+                .unwrap_err();
+        assert_eq!(err_stdin.exit_code(), 2, "{err_stdin}");
+        assert!(
+            err_stdin.to_string().contains("exceeds the maximum"),
+            "{err_stdin}"
+        );
 
-/// `read_description_file` reads the file contents verbatim, including
-/// newlines and unicode text.
-#[test]
-fn read_description_file_reads_file_contents() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("description.txt");
-    std::fs::write(&path, "line one\nline two ✓\n").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.txt");
+        std::fs::write(&path, "123456").unwrap();
+        let err_file = read_text_source_bounded(
+            path.to_str().unwrap(),
+            "comment",
+            Cursor::new(Vec::new()),
+            5,
+        )
+        .unwrap_err();
+        assert_eq!(err_file.exit_code(), 2, "{err_file}");
+        assert!(
+            err_file.to_string().contains("exceeds the maximum"),
+            "{err_file}"
+        );
+    }
 
-    let text =
-        read_description_file(path.to_str().unwrap()).expect("reading the file should succeed");
-    assert_eq!(text, "line one\nline two ✓\n");
-}
+    #[tokio::test]
+    async fn prepare_bug_command_enforces_no_input_tty_and_validates_before_auth() {
+        let tty_err = prepare_bug_command(
+            BugCommand::EditComment {
+                bug_id: 42,
+                comment_index: 1,
+                message: None,
+                message_file: Some("-".into()),
+            },
+            true,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(tty_err.exit_code(), 2, "{tty_err}");
 
-/// `read_description_file` reports a helpful error naming the path for a
-/// missing file (mirroring the attachment-reader error pattern).
-#[test]
-fn read_description_file_missing_file_is_an_error() {
-    let err = read_description_file("/nonexistent/description.txt").unwrap_err();
-    let msg = err.to_string();
-    assert!(
-        msg.contains("Failed to read description file '/nonexistent/description.txt'"),
-        "msg: {msg}"
-    );
-}
+        let missing_file_err = prepare_bug_command(
+            BugCommand::AddComment {
+                bug_id: 42,
+                message: None,
+                message_file: Some("/nonexistent/comment.txt".into()),
+                attachment_file: None,
+                attachment_url: None,
+                attachment_description: None,
+                attachment_type: None,
+            },
+            true,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(missing_file_err, lpcli::error::LpError::Io(_)));
 
-/// `resolve_new_description` returns the text given via `--description`.
-#[test]
-fn resolve_new_description_accepts_text() {
-    let text = resolve_new_description(Some("Updated description.".into()), None)
-        .expect("text should be accepted");
-    assert_eq!(text, "Updated description.");
-}
-
-/// `resolve_new_description` reads the file given via `--description-file`.
-#[test]
-fn resolve_new_description_reads_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("description.txt");
-    std::fs::write(&path, "description from a file").unwrap();
-
-    let text = resolve_new_description(None, Some(path.to_str().unwrap()))
-        .expect("file input should be accepted");
-    assert_eq!(text, "description from a file");
-}
-
-/// `resolve_new_description` rejects an empty `--description` value.
-#[test]
-fn resolve_new_description_rejects_empty_text() {
-    let err = resolve_new_description(Some(String::new()), None).unwrap_err();
-    assert!(err.to_string().contains("must not be empty"), "msg: {err}");
-}
-
-/// `resolve_new_description` rejects a whitespace-only `--description` value.
-#[test]
-fn resolve_new_description_rejects_whitespace_only_text() {
-    let err = resolve_new_description(Some("  \n\t".into()), None).unwrap_err();
-    assert!(err.to_string().contains("must not be empty"), "msg: {err}");
-}
-
-/// `resolve_new_description` rejects an empty description file, so an empty
-/// pipe or file cannot silently wipe the current description.
-#[test]
-fn resolve_new_description_rejects_empty_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("empty.txt");
-    std::fs::write(&path, "").unwrap();
-
-    let err = resolve_new_description(None, Some(path.to_str().unwrap())).unwrap_err();
-    assert!(err.to_string().contains("must not be empty"), "msg: {err}");
-}
-
-/// `read_description_from_reader` reads stdin-style input verbatim.
-#[test]
-fn read_description_from_reader_reads_input() {
-    use std::io::Cursor;
-
-    let text = read_description_from_reader(Cursor::new(b"piped description\n".to_vec()))
-        .expect("reading should succeed");
-    assert_eq!(text, "piped description\n");
-}
-
-/// `read_description_from_reader` surfaces non-UTF-8 input as an I/O error.
-#[test]
-fn read_description_from_reader_rejects_non_utf8() {
-    use std::io::Cursor;
-
-    let err = read_description_from_reader(Cursor::new(vec![0xff, 0xfe, 0x41]))
-        .expect_err("non-UTF-8 input should be an error");
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ok.txt");
+        std::fs::write(&path, "Resolved early\n").unwrap();
+        let prepared = prepare_bug_command(
+            BugCommand::EditComment {
+                bug_id: 42,
+                comment_index: 1,
+                message: None,
+                message_file: Some(path.to_str().unwrap().into()),
+            },
+            true,
+            true,
+        )
+        .await
+        .unwrap();
+        match prepared {
+            BugCommand::EditComment {
+                message,
+                message_file,
+                ..
+            } => {
+                assert_eq!(message.as_deref(), Some("Resolved early\n"));
+                assert!(message_file.is_none());
+            }
+            _ => panic!("expected EditComment"),
+        }
+    }
 }
 
 // skills command (embedded agent skill documentation)
@@ -5570,12 +6427,250 @@ fn early_error_output_tolerates_fields_until_configuration_selects_json() {
     );
 }
 
+#[cfg(not(feature = "authentication"))]
+mod anonymous_cli {
+    use super::*;
+    use crate::output::tests::{assert_plain_invariants, assert_tsv_invariants};
+
+    #[test]
+    fn public_read_commands_and_public_flag_parse_and_validate() {
+        let data_reads: &[&[&str]] = &[
+            &["bug", "show", "-b", "42"],
+            &["bug", "search", "--target", "ubuntu"],
+            &["bug", "tasks", "-b", "42"],
+            &["bug", "comments", "-b", "42"],
+            &["bug", "attachments", "-b", "42"],
+            &["bug", "subscriptions", "-b", "42"],
+            &["bug", "watches", "-b", "42"],
+            &["bug", "remote-bug-trackers"],
+            &["package", "search", "--series", "noble", "--name", "curl"],
+            &["package", "build", "show", "--build-id", "42"],
+            &["package", "build", "logs", "--series", "noble"],
+            &["webhook", "list", "--target", "ubuntu"],
+            &[
+                "webhook",
+                "deliveries",
+                "--webhook-url",
+                "https://api.launchpad.net/devel/ubuntu/+webhook/1",
+            ],
+            &["snap", "show", "--owner", "jdoe", "--name", "my-snap"],
+            &["snap", "find", "--owner", "jdoe"],
+            &["snap", "builds", "--owner", "jdoe", "--name", "my-snap"],
+            &[
+                "snap",
+                "completed-builds",
+                "--owner",
+                "jdoe",
+                "--name",
+                "my-snap",
+            ],
+            &["queue", "search", "--status", "new"],
+            &[
+                "queue", "info", "--name", "curl", "--status", "new", "--arch", "source",
+            ],
+            &[
+                "queue", "download", "--name", "curl", "--status", "new", "--arch", "source",
+            ],
+        ];
+        for read in data_reads {
+            let mut argv = vec!["lpcli"];
+            argv.extend_from_slice(read);
+            let cli = Cli::try_parse_from(&argv)
+                .unwrap_or_else(|err| panic!("{argv:?} must parse: {err}"));
+            validate_cli(&cli).unwrap_or_else(|err| panic!("{argv:?} must validate: {err}"));
+            assert_eq!(parsed_read_policy(&argv), ReadAuthPolicy::Anonymous);
+
+            let mut public_argv = vec!["lpcli", "--public"];
+            public_argv.extend_from_slice(read);
+            let public_cli = Cli::try_parse_from(&public_argv)
+                .unwrap_or_else(|err| panic!("{public_argv:?} must parse: {err}"));
+            validate_cli(&public_cli)
+                .unwrap_or_else(|err| panic!("{public_argv:?} must validate: {err}"));
+            assert_eq!(parsed_read_policy(&public_argv), ReadAuthPolicy::Anonymous);
+        }
+
+        for utility in [
+            &["lpcli", "status"][..],
+            &["lpcli", "schema"][..],
+            &["lpcli", "skills"][..],
+            &["lpcli", "skill"][..],
+        ] {
+            let cli = Cli::try_parse_from(utility)
+                .unwrap_or_else(|err| panic!("{utility:?} must parse: {err}"));
+            validate_cli(&cli).unwrap_or_else(|err| panic!("{utility:?} must validate: {err}"));
+        }
+
+        // `read_client` always returns an anonymous, non-hardware-bound client.
+        let client = read_client(ReadAuthPolicy::Anonymous, std::time::Duration::from_secs(0))
+            .expect("anonymous read_client must never fail");
+        assert!(!client.is_hardware_bound());
+    }
+
+    #[test]
+    fn auth_and_mutation_commands_and_flags_are_rejected_at_parse_time() {
+        let rejected: &[&[&str]] = &[
+            &["lpcli", "login"],
+            &["lpcli", "logout"],
+            &["lpcli", "hardware-token", "keys"],
+            &["lpcli", "hardware-token", "clear-cache"],
+            &["lpcli", "access-token", "list", "--project", "ubuntu"],
+            &["lpcli", "bug", "create", "-T", "title", "-d", "desc"],
+            &["lpcli", "bug", "add-comment", "-b", "1", "-m", "hi"],
+            &[
+                "lpcli",
+                "bug",
+                "tracker",
+                "create",
+                "--base-url",
+                "https://github.com/canonical/apport/issues",
+            ],
+            &["lpcli", "package", "build", "retry", "--build-id", "1"],
+            &[
+                "lpcli",
+                "webhook",
+                "create",
+                "--target",
+                "ubuntu",
+                "--delivery-url",
+                "https://example.com/hook",
+                "--event-types",
+                "git:push:0.1",
+            ],
+            &[
+                "lpcli",
+                "webhook",
+                "ping",
+                "--webhook-url",
+                "https://api.launchpad.net/devel/ubuntu/+webhook/1",
+            ],
+            &[
+                "lpcli",
+                "webhook",
+                "delete",
+                "--webhook-url",
+                "https://api.launchpad.net/devel/ubuntu/+webhook/1",
+            ],
+            &[
+                "lpcli",
+                "snap",
+                "request-builds",
+                "--owner",
+                "jdoe",
+                "--name",
+                "my-snap",
+            ],
+            &["lpcli", "queue", "accept", "-n", "curl", "-a", "source"],
+            &["lpcli", "queue", "reject", "-n", "curl", "-a", "source"],
+            &["lpcli", "--authenticated", "bug", "show", "-b", "1"],
+            &["lpcli", "--quiet", "bug", "show", "-b", "1"],
+        ];
+        for argv in rejected {
+            let err = Cli::try_parse_from(*argv)
+                .expect_err(&format!("{argv:?} must be rejected at parse time"));
+            assert_eq!(err.exit_code(), 2, "{argv:?}: {err}");
+        }
+
+        let help = Cli::try_parse_from(["lpcli", "--help"])
+            .unwrap_err()
+            .to_string();
+        for omitted in [
+            "login",
+            "logout",
+            "hardware-token",
+            "access-token",
+            "--authenticated",
+            "--quiet",
+        ] {
+            assert!(
+                !help.contains(omitted),
+                "anonymous root help must not list {omitted:?}:\n{help}"
+            );
+        }
+    }
+
+    #[test]
+    fn anonymous_status_report_matches_json_contract_v1_and_all_output_modes() {
+        let online = status::ServerStatus {
+            reachable: true,
+            http_status: Some(200),
+            resource_type_link: Some("https://api.launchpad.net/devel/#service-root".into()),
+            error: None,
+        };
+        let offline = status::ServerStatus {
+            reachable: false,
+            http_status: Some(503),
+            resource_type_link: None,
+            error: Some("HTTP 503: Service Unavailable".into()),
+        };
+
+        for server in [&online, &offline] {
+            let report = anonymous_status_report(server);
+            let rendered_json = Output::fixed(OutputMode::Json, false, 100).render(&report);
+            let parsed: serde_json::Value = serde_json::from_str(&rendered_json).unwrap();
+            assert_eq!(parsed, report.json);
+            assert_eq!(
+                parsed,
+                serde_json::json!({
+                    "lpcli": {
+                        "authentication": {
+                            "credentials": "none",
+                            "account": null,
+                            "verified": false,
+                        },
+                        "server": {
+                            "reachable": server.reachable,
+                            "http_status": server.http_status,
+                            "resource_type_link": server.resource_type_link,
+                            "error": server.error,
+                        },
+                    }
+                })
+            );
+
+            let tsv = Output::fixed(OutputMode::Tsv, false, 100).render(&report);
+            assert_tsv_invariants(&tsv, 1);
+            let mut lines = tsv.lines();
+            assert_eq!(
+                lines.next(),
+                Some(
+                    "credentials\taccount\tverified\treachable\thttp_status\tresource_type_link\terror"
+                )
+            );
+            let row = lines.next().unwrap();
+            assert!(row.starts_with(&format!("none\t\tfalse\t{}\t", server.reachable)));
+
+            let plain = Output::fixed(OutputMode::Plain, false, 100).render(&report);
+            assert_plain_invariants(&plain);
+            assert!(plain.contains("Authentication\n"), "{plain}");
+            assert!(
+                plain.contains(
+                    "Built without the `authentication` feature (anonymous public reads only)."
+                ),
+                "{plain}"
+            );
+            assert!(plain.contains("Launchpad API Server\n"), "{plain}");
+
+            let rich = Output::fixed(OutputMode::Rich, false, 100).render(&report);
+            assert!(!rich.contains('\u{1b}'), "{rich}");
+            assert!(rich.contains("Authentication"), "{rich}");
+            assert!(
+                rich.contains(
+                    "Built without the `authentication` feature (anonymous public reads only)."
+                ),
+                "{rich}"
+            );
+            assert!(rich.contains("Launchpad API Server"), "{rich}");
+        }
+    }
+}
+
 #[path = "tests/phase1_bug.rs"]
 mod phase1_bug;
 #[path = "tests/phase1_builds.rs"]
 mod phase1_builds;
 #[path = "tests/phase1_git.rs"]
 mod phase1_git;
+#[cfg(feature = "authentication")]
 #[path = "tests/phase1_identity.rs"]
 mod phase1_identity;
 #[path = "tests/phase1_queue.rs"]

@@ -18,7 +18,7 @@
 //! | Source builds | `/+sourcepub/{id}?ws.op=getBuilds` |
 //! | PPA build records | `/~{person}/+archive/ubuntu/{ppa}?ws.op=getBuildRecords` |
 //! | Individual build | `/~{person}/+archive/ubuntu/{ppa}/+build/{id}` or `/{distro}/+archive/primary/+build/{id}` |
-//! | Retry build | `{build_self_link}?ws.op=retry` (`POST`) |
+//! | Retry build | `{build_self_link}?ws.op=retry` (`POST`, *requires `authentication`*) |
 //! | Published binaries | `/+sourcepub/{id}?ws.op=getPublishedBinaries` |
 //! | PPAs | `/~{person}/+archive/ubuntu/{ppa}` |
 //!
@@ -27,7 +27,7 @@
 //! with `start`, `entries`, and `total_size` or `total_size_link`.
 //! [`get_source_file_urls`], [`get_source_changelog_url`],
 //! [`fetch_source_changelog`], [`source_has_active_binaries`], and
-//! [`retry_build`] have no `_raw` counterparts (or [`retry_build_raw`] reads back
+//! `retry_build` have no `_raw` counterparts (or `retry_build_raw` reads back
 //! the updated entry) because Launchpad returns a URL list, an optional URL
 //! string, plain changelog text, a value derived from a collection, or an empty
 //! POST response.
@@ -440,7 +440,7 @@ pub async fn search_published_sources_raw(
 /// # use lpcli::client::LaunchpadClient;
 /// # use lpcli::packages::get_ppa;
 /// # tokio_test::block_on(async {
-/// let client = LaunchpadClient::new(None);
+/// let client = LaunchpadClient::anonymous();
 /// let ppa = get_ppa(&client, "canonical-kernel-team", "ppa").await.unwrap();
 /// # });
 /// ```
@@ -742,6 +742,8 @@ pub async fn get_primary_build_raw(
 ///
 /// Restores the build to `Needs building` and clears its history/logs on
 /// Launchpad.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn retry_build(client: &LaunchpadClient, build_self_link: &str) -> Result<()> {
     client.ensure_same_api_origin(build_self_link, "build self_link")?;
     validate_build_self_link(build_self_link)?;
@@ -757,6 +759,8 @@ pub async fn retry_build(client: &LaunchpadClient, build_self_link: &str) -> Res
 ///
 /// If the retry succeeds on Launchpad but reading back the build fails,
 /// returns [`LpError::Partial`].
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn retry_build_raw(
     client: &LaunchpadClient,
     build_self_link: &str,
@@ -1275,7 +1279,7 @@ mod tests {
             .create_async()
             .await;
 
-        let client = LaunchpadClient::new(None).with_base_url(base);
+        let client = LaunchpadClient::anonymous().with_base_url(base);
         let params = SourceSearchParams {
             source_name: Some("firefox"),
             pocket: Some("Release"),
@@ -1329,7 +1333,7 @@ mod tests {
             .create_async()
             .await;
 
-        let client = LaunchpadClient::new(None).with_base_url(base);
+        let client = LaunchpadClient::anonymous().with_base_url(base);
         let url = get_source_changelog_url(&client, &pub_link)
             .await
             .unwrap()
@@ -1527,7 +1531,7 @@ mod tests {
             .create_async()
             .await;
 
-        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.url());
         let params = SourceSearchParams {
             statuses: &["Published", "Superseded", "Pending"],
             ..Default::default()
@@ -1585,7 +1589,7 @@ mod tests {
             .create_async()
             .await;
 
-        let client = LaunchpadClient::new(None).with_base_url(base);
+        let client = LaunchpadClient::anonymous().with_base_url(base);
         let found = get_source_builds_raw(&client, &pub_link).await.unwrap();
         assert_eq!(found.value.len(), 2);
         assert_eq!(found.value[1].arch_tag.as_deref(), Some("arm64"));
@@ -1635,7 +1639,7 @@ mod tests {
             .create_async()
             .await;
 
-        let client = LaunchpadClient::new(None).with_base_url(base.clone());
+        let client = LaunchpadClient::anonymous().with_base_url(base.clone());
         assert!(
             source_has_active_binaries(&client, &format!("{base}{with_binaries}"))
                 .await
@@ -1810,16 +1814,6 @@ mod tests {
             "distro_series_link": format!("{base}/ubuntu/noble"),
             "pocket": "Release",
         });
-        let retried_entry = serde_json::json!({
-            "self_link": build_link,
-            "arch_tag": "amd64",
-            "buildstate": "Needs building",
-            "can_be_retried": false,
-            "source_package_name": "mutter",
-            "source_package_version": "50.1",
-            "distro_series_link": format!("{base}/ubuntu/noble"),
-            "pocket": "Release",
-        });
         let records_mock = server
             .mock("GET", "/~jdoe/+archive/ubuntu/myppa")
             .match_query(mockito::Matcher::AllOf(vec![
@@ -1869,19 +1863,6 @@ mod tests {
             )
             .create_async()
             .await;
-        let retry_post_mock = server
-            .mock("POST", build_path)
-            .match_body(mockito::Matcher::UrlEncoded("ws.op".into(), "retry".into()))
-            .with_status(200)
-            .with_body("")
-            .create_async()
-            .await;
-        let retry_readback_mock = server
-            .mock("GET", build_path)
-            .with_status(200)
-            .with_body(retried_entry.to_string())
-            .create_async()
-            .await;
         let foreign_mock = foreign
             .mock("GET", mockito::Matcher::Any)
             .expect(0)
@@ -1920,28 +1901,6 @@ mod tests {
         let primary_b = get_primary_build_raw(&client, "ubuntu", 99).await.unwrap();
         assert_eq!(primary_b.value.build_id(), Some("99"));
 
-        let retried = retry_build_raw(&client, &build_link).await.unwrap();
-        assert_eq!(retried.value.buildstate.as_deref(), Some("Needs building"));
-
-        // Read-back failure after successful retry yields LpError::Partial.
-        let retry_partial_post = server
-            .mock("POST", build_path)
-            .match_body(mockito::Matcher::UrlEncoded("ws.op".into(), "retry".into()))
-            .with_status(200)
-            .create_async()
-            .await;
-        let retry_partial_get = server
-            .mock("GET", build_path)
-            .with_status(500)
-            .with_body("readback failed")
-            .create_async()
-            .await;
-        let partial_err = retry_build_raw(&client, &build_link).await.unwrap_err();
-        assert!(
-            matches!(partial_err, crate::error::LpError::Partial(_)),
-            "{partial_err:?}"
-        );
-
         // Cross-origin build self_links and next_collection_link are rejected before network I/O.
         let foreign_link = format!(
             "{}/~jdoe/+archive/ubuntu/myppa/+build/42?tok=leak",
@@ -1952,8 +1911,6 @@ mod tests {
             get_build_records_page_raw(&client, &foreign_link)
                 .await
                 .unwrap_err(),
-            retry_build(&client, &foreign_link).await.unwrap_err(),
-            retry_build_raw(&client, &foreign_link).await.unwrap_err(),
         ] {
             let msg = err.to_string();
             assert!(msg.contains("cross-origin"), "{msg}");
@@ -1961,14 +1918,73 @@ mod tests {
             assert!(!msg.contains("tok=leak"), "{msg}");
         }
 
+        #[cfg(feature = "authentication")]
+        {
+            let retried_entry = serde_json::json!({
+                "self_link": build_link,
+                "arch_tag": "amd64",
+                "buildstate": "Needs building",
+                "can_be_retried": false,
+                "source_package_name": "mutter",
+                "source_package_version": "50.1",
+                "distro_series_link": format!("{base}/ubuntu/noble"),
+                "pocket": "Release",
+            });
+            let retry_post_mock = server
+                .mock("POST", build_path)
+                .match_body(mockito::Matcher::UrlEncoded("ws.op".into(), "retry".into()))
+                .with_status(200)
+                .with_body("")
+                .create_async()
+                .await;
+            let retry_readback_mock = server
+                .mock("GET", build_path)
+                .with_status(200)
+                .with_body(retried_entry.to_string())
+                .create_async()
+                .await;
+
+            let retried = retry_build_raw(&client, &build_link).await.unwrap();
+            assert_eq!(retried.value.buildstate.as_deref(), Some("Needs building"));
+            retry_post_mock.assert_async().await;
+            retry_readback_mock.assert_async().await;
+
+            // Read-back failure after successful retry yields LpError::Partial.
+            let retry_partial_post = server
+                .mock("POST", build_path)
+                .match_body(mockito::Matcher::UrlEncoded("ws.op".into(), "retry".into()))
+                .with_status(200)
+                .create_async()
+                .await;
+            let retry_partial_get = server
+                .mock("GET", build_path)
+                .with_status(500)
+                .with_body("readback failed")
+                .create_async()
+                .await;
+            let partial_err = retry_build_raw(&client, &build_link).await.unwrap_err();
+            assert!(
+                matches!(partial_err, crate::error::LpError::Partial(_)),
+                "{partial_err:?}"
+            );
+            retry_partial_post.assert_async().await;
+            retry_partial_get.assert_async().await;
+
+            for err in [
+                retry_build(&client, &foreign_link).await.unwrap_err(),
+                retry_build_raw(&client, &foreign_link).await.unwrap_err(),
+            ] {
+                let msg = err.to_string();
+                assert!(msg.contains("cross-origin"), "{msg}");
+                assert!(!msg.contains("topsecret"), "{msg}");
+                assert!(!msg.contains("tok=leak"), "{msg}");
+            }
+        }
+
         records_mock.assert_async().await;
         page2_mock.assert_async().await;
         ppa_build_mock.assert_async().await;
         primary_build_mock.assert_async().await;
-        retry_post_mock.assert_async().await;
-        retry_readback_mock.assert_async().await;
-        retry_partial_post.assert_async().await;
-        retry_partial_get.assert_async().await;
         foreign_mock.assert_async().await;
     }
 
@@ -1976,7 +1992,7 @@ mod tests {
     async fn build_urls_and_responses_reject_non_build_targets() {
         let mut server = mockito::Server::new_async().await;
         let base = server.url();
-        let client = LaunchpadClient::new(None).with_base_url(base.clone());
+        let client = LaunchpadClient::anonymous().with_base_url(base.clone());
 
         let no_requests = server
             .mock("GET", mockito::Matcher::Any)
@@ -2011,8 +2027,11 @@ mod tests {
             let get_err = get_build_raw(&client, &bad_url).await.unwrap_err();
             assert!(!get_err.to_string().contains("pwsecret"), "{get_err}");
 
-            let retry_err = retry_build(&client, &bad_url).await.unwrap_err();
-            assert!(!retry_err.to_string().contains("pwsecret"), "{retry_err}");
+            #[cfg(feature = "authentication")]
+            {
+                let retry_err = retry_build(&client, &bad_url).await.unwrap_err();
+                assert!(!retry_err.to_string().contains("pwsecret"), "{retry_err}");
+            }
         }
 
         no_requests.assert_async().await;

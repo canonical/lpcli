@@ -7,17 +7,34 @@
 //!
 //! | Module | Description |
 //! |--------|-------------|
-//! | [`client`] | Low-level HTTP client for the Launchpad API |
+//! | `access_tokens` | Personal access token issuance, listing, and revocation *(requires `authentication`)* |
+//! | `auth` | OAuth 1.0a authentication and credential management *(requires `authentication`)* |
 //! | [`bugs`] | Bug tracking operations |
+//! | [`client`] | Low-level HTTP client for the Launchpad API |
+//! | [`cves`] | CVE lookup and bug-CVE links |
+//! | [`download`] | Authenticated and public file download utilities |
+//! | [`error`] | Error types (`LpError`, `ErrorKind`, `Result`) |
+//! | [`git`] | Git repositories, refs, merge proposals, and review comments |
+//! | `hardware_key` | USB FIDO2 security-key (CTAP2) support *(requires `authentication`)* |
+//! | `hardware_tokens` | Hardware-bound OAuth tokens backed by a FIDO2 security key *(requires `authentication`)* |
+//! | [`packages`] | Source packages, PPAs, builds, changelogs, and distribution series |
 //! | [`people`] | Person and team queries |
-//! | [`packages`] | Source packages and distribution series |
-//! | [`projects`] | Project and milestone queries |
-//! | [`error`] | Error types (`LpError`, `Result`) |
+//! | [`projects`] | Project, series, release, and milestone queries |
+//! | [`questions`] | Answers / support questions and messages |
+//! | [`queue`] | Primary archive and PPA package upload queues |
+//! | [`snaps`] | Snap recipes and pending/completed builds |
+//! | [`specifications`] | Blueprints / specifications |
+//! | [`status`] | Server connectivity and local authentication status checks |
+//! | [`time`] | Timestamp formatting and parsing helpers |
+//! | [`translations`] | Translation import queues and templates |
+//! | [`webhooks`] | Webhook management and delivery logs |
 //!
-//! The default `auth` feature provides the `auth`, `hardware_tokens`, and
-//! `hardware_key` modules and enables the CLI. Library users who only access
-//! public Launchpad data can disable default features to skip the OAuth,
-//! keyring, and hardware-token dependencies.
+//! The default `authentication` feature provides the `auth`, `hardware_tokens`,
+//! `hardware_key`, and `access_tokens` modules, as well as authenticated and
+//! mutation APIs across the library and CLI. Consumers who only access public
+//! Launchpad data can disable default features (`default-features = false`) to
+//! omit the OAuth, keyring, and hardware-token dependencies while retaining
+//! public read APIs and an anonymous-only `lpcli` CLI.
 //!
 //! ## Quick start
 //!
@@ -33,8 +50,13 @@
 //! }
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub mod access_tokens;
-#[cfg(feature = "auth")]
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub mod auth;
 pub mod bugs;
 pub mod client;
@@ -42,9 +64,11 @@ pub mod cves;
 pub mod download;
 pub mod error;
 pub mod git;
-#[cfg(feature = "auth")]
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub mod hardware_key;
-#[cfg(feature = "auth")]
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub mod hardware_tokens;
 pub mod packages;
 pub mod people;

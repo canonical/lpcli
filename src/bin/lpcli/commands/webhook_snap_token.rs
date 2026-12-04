@@ -19,6 +19,7 @@ pub(crate) enum CommandResult {
     /// A mutation, printed in the selected output mode, or with `--quiet` as
     /// just `quiet`: the resulting entry's `self_link`, the issued secret,
     /// or nothing.
+    #[cfg(feature = "authentication")]
     Mutation {
         report: Report,
         quiet: Option<String>,
@@ -28,18 +29,27 @@ pub(crate) enum CommandResult {
 
 impl CommandResult {
     /// The text written to stdout.
+    #[cfg(any(test, feature = "authentication"))]
     pub(crate) fn render(&self, output: &Output, quiet: bool) -> String {
+        #[cfg(not(feature = "authentication"))]
+        let _ = quiet;
         match self {
+            #[cfg(feature = "authentication")]
             Self::Mutation { quiet: line, .. } if quiet => line
                 .as_deref()
                 .map(|line| format!("{}\n", terminal_safe(line)))
                 .unwrap_or_default(),
-            Self::Read(report) | Self::Mutation { report, .. } => output.render(report),
+            Self::Read(report) => output.render(report),
+            #[cfg(feature = "authentication")]
+            Self::Mutation { report, .. } => output.render(report),
         }
     }
 
     pub(crate) fn print(&self, output: &Output, quiet: bool) -> lpcli::error::Result<()> {
+        #[cfg(not(feature = "authentication"))]
+        let _ = quiet;
         match self {
+            #[cfg(feature = "authentication")]
             Self::Mutation {
                 sensitive: true, ..
             } if quiet => output
@@ -49,6 +59,7 @@ impl CommandResult {
                         "Launchpad issued an access token, but writing the secret to stdout failed: {err}."
                     ))
                 }),
+            #[cfg(feature = "authentication")]
             Self::Mutation {
                 report,
                 sensitive: true,
@@ -58,14 +69,18 @@ impl CommandResult {
                     "Launchpad issued an access token, but writing the secret to stdout failed: {err}."
                 ))
             }),
+            #[cfg(feature = "authentication")]
             Self::Mutation { .. } if quiet => output.write_raw(&self.render(output, true)),
-            Self::Read(report) | Self::Mutation { report, .. } => output.print(report),
+            Self::Read(report) => output.print(report),
+            #[cfg(feature = "authentication")]
+            Self::Mutation { report, .. } => output.print(report),
         }
     }
 }
 
 /// Replace control characters so a Launchpad value printed on its own line
 /// cannot inject terminal escape sequences or split the line.
+#[cfg(feature = "authentication")]
 fn terminal_safe(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
@@ -97,6 +112,7 @@ fn list_report(
 
 /// A mutation whose result is a Launchpad entry: JSON is the entry
 /// unchanged, and `--quiet` prints its `self_link`.
+#[cfg(feature = "authentication")]
 fn entry_mutation<T>(entry: &Raw<T>, blocks: Vec<Block>) -> CommandResult {
     CommandResult::Mutation {
         quiet: entry
@@ -114,6 +130,7 @@ fn entry_mutation<T>(entry: &Raw<T>, blocks: Vec<Block>) -> CommandResult {
 
 /// A mutation without a Launchpad entry: JSON is an lpcli-defined object and
 /// `--quiet` prints nothing.
+#[cfg(feature = "authentication")]
 fn lpcli_mutation(blocks: Vec<Block>, lpcli: serde_json::Value) -> CommandResult {
     CommandResult::Mutation {
         quiet: None,
@@ -125,6 +142,7 @@ fn lpcli_mutation(blocks: Vec<Block>, lpcli: serde_json::Value) -> CommandResult
     }
 }
 
+#[cfg(feature = "authentication")]
 fn ok(text: &str) -> Block {
     Block::Status(Level::Ok, vec![Span::Text(text.into())])
 }
@@ -137,9 +155,10 @@ pub(crate) async fn handle_webhook(
     cmd: WebhookCommand,
     output: &Output,
     quiet: bool,
+    policy: ReadAuthPolicy,
     cache_timeout: std::time::Duration,
 ) -> lpcli::error::Result<()> {
-    let client = authenticated_client(cache_timeout)?;
+    let client = read_client(policy, cache_timeout)?;
     webhook_result(&client, cmd).await?.print(output, quiet)
 }
 
@@ -152,6 +171,7 @@ pub(crate) async fn webhook_result(
             webhooks_report(&webhooks::list_target_webhooks_raw(client, &target).await?)
         }
 
+        #[cfg(feature = "authentication")]
         WebhookCommand::Create {
             target,
             delivery_url,
@@ -172,11 +192,13 @@ pub(crate) async fn webhook_result(
             webhook_created_report(&hook)
         }
 
+        #[cfg(feature = "authentication")]
         WebhookCommand::Delete { webhook_url } => {
             webhooks::delete_webhook(client, &webhook_url).await?;
             webhook_deleted_report(&webhook_url)
         }
 
+        #[cfg(feature = "authentication")]
         WebhookCommand::Ping { webhook_url } => {
             webhook_pinged_report(&webhooks::ping_webhook_raw(client, &webhook_url).await?)
         }
@@ -251,6 +273,7 @@ fn deliveries_report(deliveries: &Raw<Vec<webhooks::WebhookDelivery>>) -> Comman
     )
 }
 
+#[cfg(feature = "authentication")]
 fn webhook_created_report(hook: &Raw<webhooks::Webhook>) -> CommandResult {
     let mut blocks = vec![ok("Webhook created.")];
     if let Some(link) = &hook.value.self_link {
@@ -259,6 +282,7 @@ fn webhook_created_report(hook: &Raw<webhooks::Webhook>) -> CommandResult {
     entry_mutation(hook, blocks)
 }
 
+#[cfg(feature = "authentication")]
 fn webhook_pinged_report(delivery: &Raw<webhooks::WebhookDelivery>) -> CommandResult {
     let mut blocks = vec![ok("Test delivery sent.")];
     if let Some(status) = delivery.value.response_status_code {
@@ -270,6 +294,7 @@ fn webhook_pinged_report(delivery: &Raw<webhooks::WebhookDelivery>) -> CommandRe
     entry_mutation(delivery, blocks)
 }
 
+#[cfg(feature = "authentication")]
 pub(crate) fn webhook_deleted_report(webhook_url: &str) -> CommandResult {
     lpcli_mutation(
         vec![
@@ -300,29 +325,81 @@ pub(crate) async fn snap_result(
     cmd: SnapCommand,
 ) -> lpcli::error::Result<CommandResult> {
     Ok(match cmd {
-        SnapCommand::Show { owner, name } => {
-            snap_report(&snaps::get_snap_raw(client, &owner, &name).await?, &name)
+        SnapCommand::Show {
+            owner,
+            name,
+            project,
+            last_build,
+        } => {
+            let snap = snaps::SnapRef {
+                owner: &owner,
+                project: project.as_deref(),
+                name: &name,
+            };
+            let recipe = snaps::get_snap_raw(client, &snap).await?;
+            if last_build {
+                let builds = match recipe.value.self_link.as_deref() {
+                    Some(self_link) => {
+                        snaps::get_snap_completed_builds_for_url_raw(client, self_link, 1).await?
+                    }
+                    None => snaps::get_snap_completed_builds_raw(client, &snap, 1).await?,
+                };
+                snap_with_last_build_report(&recipe, &builds, &name)
+            } else {
+                snap_report(&recipe, &name)
+            }
         }
 
         SnapCommand::Find { owner } => {
             snaps_report(&snaps::find_snaps_by_owner_raw(client, &owner).await?)
         }
 
-        SnapCommand::Builds { owner, name } => {
-            snap_builds_report(&snaps::get_snap_pending_builds_raw(client, &owner, &name).await?)
+        SnapCommand::Builds {
+            owner,
+            name,
+            project,
+        } => {
+            let snap = snaps::SnapRef {
+                owner: &owner,
+                project: project.as_deref(),
+                name: &name,
+            };
+            snap_builds_report(&snaps::get_snap_pending_builds_raw(client, &snap).await?)
         }
 
+        SnapCommand::CompletedBuilds {
+            owner,
+            name,
+            project,
+            limit,
+        } => {
+            let snap = snaps::SnapRef {
+                owner: &owner,
+                project: project.as_deref(),
+                name: &name,
+            };
+            snap_completed_builds_report(
+                &snaps::get_snap_completed_builds_raw(client, &snap, limit).await?,
+            )
+        }
+
+        #[cfg(feature = "authentication")]
         SnapCommand::RequestBuilds {
             owner,
             name,
+            project,
             pocket,
             distro,
         } => {
+            let snap = snaps::SnapRef {
+                owner: &owner,
+                project: project.as_deref(),
+                name: &name,
+            };
             let archive_url = client.url(&format!("/{distro}/+archive/primary"));
             let request = snaps::request_snap_builds_raw(
                 client,
-                &owner,
-                &name,
+                &snap,
                 &archive_url,
                 pocket_launchpad_name(pocket),
             )
@@ -333,7 +410,14 @@ pub(crate) async fn snap_result(
 }
 
 fn snap_report(snap: &Raw<snaps::Snap>, requested_name: &str) -> CommandResult {
-    let value = &snap.value;
+    CommandResult::Read(Report {
+        blocks: snap_blocks(&snap.value, requested_name),
+        ..Report::json(snap.raw.clone())
+    })
+}
+
+/// The recipe fields shared by `snap show` with and without `--last-build`.
+fn snap_blocks(value: &snaps::Snap, requested_name: &str) -> Vec<Block> {
     let mut blocks = vec![Block::Heading(
         value.name.as_deref().unwrap_or(requested_name).into(),
     )];
@@ -356,10 +440,51 @@ fn snap_report(snap: &Raw<snaps::Snap>, requested_name: &str) -> CommandResult {
             .into_iter()
             .filter_map(|(label, value)| value.map(|value| Block::Field(label, value))),
     );
+    blocks
+}
+
+/// `snap show --last-build`: the recipe plus the most recent completed build,
+/// so one command answers "when did this recipe last build, and did it work?".
+fn snap_with_last_build_report(
+    snap: &Raw<snaps::Snap>,
+    builds: &Raw<Collection<snaps::SnapBuild>>,
+    requested_name: &str,
+) -> CommandResult {
+    let mut blocks = snap_blocks(&snap.value, requested_name);
+    blocks.push(last_build_field(builds));
     CommandResult::Read(Report {
         blocks,
-        ..Report::json(snap.raw.clone())
+        ..Report::json(serde_json::json!({
+            "snap": snap.raw.clone(),
+            "completed_builds": builds.raw.clone(),
+        }))
     })
+}
+
+/// A one-line summary of the newest completed build, e.g.
+/// `2024-03-06 16:44 (Successfully built, upload Uploaded)`, or `none` when
+/// the recipe has no completed builds yet.
+fn last_build_field(builds: &Raw<Collection<snaps::SnapBuild>>) -> Block {
+    let Some(build) = builds.value.entries.first() else {
+        return Block::Field("Last build", "none".to_string());
+    };
+    let mut details = Vec::new();
+    if let Some(state) = &build.buildstate {
+        details.push(state.clone());
+    }
+    if let Some(status) = &build.store_upload_status {
+        details.push(format!("upload {status}"));
+    }
+    let built = build
+        .date_built
+        .map(|date_built| format_timestamp_str(&date_built.to_string()))
+        .unwrap_or_else(|| "unknown".to_string());
+    let text = if details.is_empty() {
+        built
+    } else {
+        format!("{built} ({})", details.join(", "))
+    };
+    Block::Field("Last build", text)
 }
 
 fn snaps_report(snaps: &Raw<Vec<snaps::Snap>>) -> CommandResult {
@@ -422,6 +547,46 @@ fn snap_builds_report(builds: &Raw<Vec<snaps::SnapBuild>>) -> CommandResult {
     )
 }
 
+fn snap_completed_builds_report(builds: &Raw<Collection<snaps::SnapBuild>>) -> CommandResult {
+    let rows = builds
+        .value
+        .entries
+        .iter()
+        .map(|build| {
+            vec![
+                build.date_built.map(|date_built| date_built.to_string()),
+                build.arch_tag.clone(),
+                build.buildstate.clone(),
+                build.store_upload_status.clone(),
+                build.title.clone(),
+            ]
+        })
+        .collect();
+    let hint = builds
+        .value
+        .next_collection_link
+        .as_ref()
+        .map(|_| "More builds match; raise --limit to see them.");
+    list_report(
+        Noun {
+            singular: "completed build",
+            plural: "completed builds",
+        },
+        "No completed builds found.",
+        hint,
+        vec![
+            Column::datetime("Date built", "datebuilt"),
+            column("Arch", "arch_tag"),
+            column("State", "buildstate"),
+            column("Upload status", "store_upload_status"),
+            column("Title", "title"),
+        ],
+        rows,
+        &builds.raw,
+    )
+}
+
+#[cfg(feature = "authentication")]
 fn snap_builds_requested_report(request: &Raw<snaps::SnapBuildRequest>) -> CommandResult {
     let mut blocks = vec![ok("Build request submitted.")];
     if let Some(status) = &request.value.status {
@@ -437,6 +602,7 @@ fn snap_builds_requested_report(request: &Raw<snaps::SnapBuildRequest>) -> Comma
 // AccessToken handlers
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 pub(crate) async fn handle_access_token(
     cmd: AccessTokenCommand,
     output: &Output,
@@ -449,6 +615,7 @@ pub(crate) async fn handle_access_token(
         .print(output, quiet)
 }
 
+#[cfg(feature = "authentication")]
 pub(crate) async fn access_token_result(
     client: &LaunchpadClient,
     cmd: AccessTokenCommand,
@@ -506,6 +673,7 @@ pub(crate) async fn access_token_result(
 /// Launchpad returns only the plaintext secret, which is the whole result:
 /// JSON wraps it in an lpcli-defined object, and `--quiet` still prints it,
 /// because there is no `self_link` and the secret cannot be read again.
+#[cfg(feature = "authentication")]
 pub(crate) fn access_token_issued_report(secret: String) -> CommandResult {
     CommandResult::Mutation {
         report: Report {
@@ -526,6 +694,7 @@ pub(crate) fn access_token_issued_report(secret: String) -> CommandResult {
     }
 }
 
+#[cfg(feature = "authentication")]
 fn access_tokens_report(tokens: &Raw<Vec<access_tokens::AccessToken>>) -> CommandResult {
     let rows = tokens
         .value
@@ -565,20 +734,27 @@ fn access_tokens_report(tokens: &Raw<Vec<access_tokens::AccessToken>>) -> Comman
 
 /// Every webhook, snap, and access-token command has JSON output.
 pub(crate) fn webhook_snap_token_supports_json(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::Webhook(_) | Command::Snap(_) | Command::AccessToken(_)
-    )
+    match command {
+        Command::Webhook(_) | Command::Snap(_) => true,
+        #[cfg(feature = "authentication")]
+        Command::AccessToken(_) => true,
+        _ => false,
+    }
 }
 
 /// The list commands have one-record-per-line TSV output.
 pub(crate) fn webhook_snap_token_supports_tsv(command: &Command) -> bool {
-    matches!(
-        command,
+    match command {
         Command::Webhook(WebhookCommand::List { .. } | WebhookCommand::Deliveries { .. })
-            | Command::Snap(SnapCommand::Find { .. } | SnapCommand::Builds { .. })
-            | Command::AccessToken(
-                AccessTokenCommand::List { .. } | AccessTokenCommand::ListGit { .. }
-            )
-    )
+        | Command::Snap(
+            SnapCommand::Find { .. }
+            | SnapCommand::Builds { .. }
+            | SnapCommand::CompletedBuilds { .. },
+        ) => true,
+        #[cfg(feature = "authentication")]
+        Command::AccessToken(
+            AccessTokenCommand::List { .. } | AccessTokenCommand::ListGit { .. },
+        ) => true,
+        _ => false,
+    }
 }

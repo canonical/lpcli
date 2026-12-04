@@ -62,15 +62,30 @@ jobs:
           INSTA_UPDATE: "no"
         run: cargo test --locked --all-targets --all-features
 
-      - name: Check anonymous-only library builds
+      - name: Check anonymous-only builds (--no-default-features)
         env:
           INSTA_UPDATE: "no"
           RUSTDOCFLAGS: "-D warnings"
         run: |
           cargo clippy --locked --no-default-features --all-targets -- -D warnings
           cargo doc --locked --no-default-features --no-deps
+          cargo build --locked --no-default-features --all-targets
           cargo test --locked --no-default-features --all-targets
           cargo test --locked --no-default-features --doc
+          direct_tree=$(cargo tree --locked --no-default-features --edges normal --depth 1)
+          for forbidden in aes base64 cbc ciborium dbus-secret-service-keyring-store hex hkdf hmac keyring-core mime_guess nix p256 rand rpassword sha2 zeroize; do
+            if printf '%s\n' "$direct_tree" | grep -Eq "^[^a-z0-9_-]*${forbidden} v"; then
+              echo "::error::Forbidden direct dependency '${forbidden}' present in --no-default-features graph"
+              exit 1
+            fi
+          done
+          full_tree=$(cargo tree --locked --no-default-features --edges normal)
+          for forbidden in keyring-core dbus-secret-service-keyring-store p256 ciborium rpassword nix mime_guess cookie_store; do
+            if printf '%s\n' "$full_tree" | grep -Eq "^[^a-z0-9_-]*${forbidden} v"; then
+              echo "::error::Forbidden transitive dependency '${forbidden}' present in --no-default-features graph"
+              exit 1
+            fi
+          done
 
       - name: Security audit dependencies (cargo audit)
         uses: rustsec/audit-check@v2.0.0
@@ -88,3 +103,4 @@ jobs:
     steps:
       - name: Check if CLA signed
         uses: canonical/has-signed-canonical-cla@v2
+

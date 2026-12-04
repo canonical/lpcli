@@ -1384,7 +1384,7 @@ async fn package_download_without_a_publication_is_not_found() {
 
 #[test]
 fn package_download_is_not_a_read_only_report() {
-    let client = LaunchpadClient::new(None).with_base_url("http://127.0.0.1:9");
+    let client = LaunchpadClient::anonymous().with_base_url("http://127.0.0.1:9");
     let Command::Package(cmd) = parsed(&["package", "download", "-n", "hello", "-s", "noble"])
     else {
         unreachable!()

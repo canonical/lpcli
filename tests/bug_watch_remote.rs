@@ -46,6 +46,7 @@ fn bug_watch_json(
     )
 }
 
+#[cfg(feature = "authentication")]
 fn bug_task_json(base_url: &str, task_path: &str, bug_id: u64, watch_link: Option<&str>) -> String {
     let watch_entry = match watch_link {
         Some(w) => format!(r#""bug_watch_link": "{w}""#),
@@ -66,6 +67,7 @@ fn bug_task_json(base_url: &str, task_path: &str, bug_id: u64, watch_link: Optio
 }
 
 /// Mock the bug task GET performed by `link_bug_task_remote`'s preflight.
+#[cfg(feature = "authentication")]
 async fn mock_task_get(server: &mut Server) -> mockito::Mock {
     let base = server.url();
     mock_json_get(
@@ -78,6 +80,7 @@ async fn mock_task_get(server: &mut Server) -> mockito::Mock {
 
 /// Mock a tracker fetched by name with an arbitrary type and base URL (or,
 /// in the `_without_base_url` variant, no `base_url` field at all).
+#[cfg(feature = "authentication")]
 async fn mock_tracker_by_name(
     server: &mut Server,
     name: &str,
@@ -88,6 +91,7 @@ async fn mock_tracker_by_name(
     mock_get_tracker_by_name_body(server, name, &body).await
 }
 
+#[cfg(feature = "authentication")]
 async fn mock_tracker_by_name_without_base_url(
     server: &mut Server,
     name: &str,
@@ -113,7 +117,7 @@ async fn get_bug_tracker_by_name_returns_tracker() {
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::anonymous().with_base_url(server.url());
     let tracker = bugs::get_bug_tracker_by_name(&client, "debbugs")
         .await
         .expect("get_bug_tracker_by_name should succeed");
@@ -137,7 +141,7 @@ async fn get_bug_tracker_by_name_not_found_returns_error() {
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::anonymous().with_base_url(server.url());
     let result = bugs::get_bug_tracker_by_name(&client, "unknown").await;
 
     match result {
@@ -194,7 +198,7 @@ async fn get_bug_trackers_returns_registered_trackers() {
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::anonymous().with_base_url(server.url());
     let trackers = bugs::get_bug_trackers(&client)
         .await
         .expect("get_bug_trackers should succeed");
@@ -249,7 +253,7 @@ async fn search_bug_trackers_filters_across_pages_and_stops_at_limit() {
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::anonymous().with_base_url(server.url());
     let trackers = bugs::search_bug_trackers(&client, Some("GITHUB"), Some(2))
         .await
         .expect("tracker search should succeed");
@@ -270,7 +274,7 @@ async fn tracker_search_zero_limit_is_rejected_without_requests() {
         .expect(0)
         .create_async()
         .await;
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::anonymous().with_base_url(server.url());
     for search in [None, Some("no matches")] {
         let error = bugs::search_bug_trackers_raw(&client, search, Some(0))
             .await
@@ -305,7 +309,7 @@ async fn search_bug_trackers_raw_keeps_launchpad_json_and_reports_completeness()
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::anonymous().with_base_url(server.url());
     // Every page scanned: complete, with raw entries in Launchpad order.
     let found = bugs::search_bug_trackers_raw(&client, Some("github"), None)
         .await
@@ -330,6 +334,7 @@ async fn search_bug_trackers_raw_keeps_launchpad_json_and_reports_completeness()
     mock.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn add_bug_watch_creates_watch_and_follows_location() {
     let mut server = Server::new_async().await;
@@ -390,7 +395,7 @@ async fn get_bug_watches_returns_collection() {
         .create_async()
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::anonymous().with_base_url(server.url());
     let watches = bugs::get_bug_watches(&client, 42)
         .await
         .expect("get_bug_watches should succeed");
@@ -401,6 +406,7 @@ async fn get_bug_watches_returns_collection() {
     mock.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn set_bug_watch_patches_task() {
     let mut server = Server::new_async().await;
@@ -435,6 +441,7 @@ async fn set_bug_watch_patches_task() {
     patch_mock.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn unset_bug_watch_clears_link() {
     let mut server = Server::new_async().await;
@@ -467,6 +474,7 @@ async fn unset_bug_watch_clears_link() {
     patch_mock.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn link_bug_task_remote_end_to_end_creates_watch_and_links_task() {
     let mut server = Server::new_async().await;
@@ -551,6 +559,7 @@ async fn link_bug_task_remote_end_to_end_creates_watch_and_links_task() {
     patch_task_mock.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn link_bug_task_remote_reuses_existing_watch() {
     let mut server = Server::new_async().await;
@@ -615,6 +624,7 @@ async fn link_bug_task_remote_reuses_existing_watch() {
     patch_task_mock.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn link_bug_task_remote_propagates_watch_list_failure_without_mutations() {
     let mut server = Server::new_async().await;
@@ -669,6 +679,7 @@ async fn link_bug_task_remote_propagates_watch_list_failure_without_mutations() 
     patch_task_mock.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn link_bug_task_remote_propagates_watch_creation_failure() {
     let mut server = Server::new_async().await;
@@ -723,6 +734,7 @@ async fn link_bug_task_remote_propagates_watch_creation_failure() {
     patch_task_mock.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn link_bug_task_remote_propagates_task_patch_failure() {
     let mut server = Server::new_async().await;
@@ -811,6 +823,7 @@ async fn link_bug_task_remote_propagates_task_patch_failure() {
     patch_task_mock.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn add_bug_watch_read_back_failures_name_the_created_watch() {
     // The addWatch POST succeeds, so the watch exists; a failed or malformed
@@ -859,6 +872,7 @@ async fn add_bug_watch_read_back_failures_name_the_created_watch() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn link_bug_task_remote_watch_read_back_failure_does_not_patch_task() {
     // The linking workflow propagates the enriched read-back error and never
@@ -919,7 +933,7 @@ async fn link_bug_task_remote_watch_read_back_failure_does_not_patch_task() {
     }
 }
 
-#[cfg(feature = "auth")]
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn add_bug_watch_foreign_location_is_not_fetched_with_credentials() {
     let mut api = Server::new_async().await;
@@ -959,20 +973,29 @@ async fn add_bug_watch_foreign_location_is_not_fetched_with_credentials() {
 // Bug tracker registration (ensureBugTracker) and the GitHub shorthand
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 const BUG_ID: u64 = 42;
+#[cfg(feature = "authentication")]
 const REPO_BASE_URL: &str = "https://github.com/canonical/apport/issues";
+#[cfg(feature = "authentication")]
 const TRACKER_NAME: &str = "auto-github-canonical-apport";
+#[cfg(feature = "authentication")]
 const TRACKER_TYPE: &str = "GitHub Issues";
+#[cfg(feature = "authentication")]
 const TASK_PATH: &str = "/ubuntu/+source/apport/+bug/42";
+#[cfg(feature = "authentication")]
 const VALID_WATCH_URL: &str = "https://github.com/canonical/apport/issues/658";
+#[cfg(feature = "authentication")]
 const TRAP_WATCH_URL: &str = "https://github.com/detail?id=658";
 
+#[cfg(feature = "authentication")]
 fn client_for(server: &Server) -> LaunchpadClient {
-    LaunchpadClient::new(None).with_base_url(server.url())
+    LaunchpadClient::anonymous().with_base_url(server.url())
 }
 
 /// A tracker entry JSON with the given identity (`base_url` omitted when
 /// `None`).
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 fn tracker_entry_json(base: &str, name: &str, tracker_type: &str, base_url: Option<&str>) -> String {
     let base_url_field = match base_url {
@@ -983,6 +1006,7 @@ fn tracker_entry_json(base: &str, name: &str, tracker_type: &str, base_url: Opti
 }
 
 /// A GitHub-flavoured watch entry: derived URL `url`, remote bug id 658.
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 fn github_watch_json(base: &str, id: u64, url: &str) -> String {
     format!(r#"{{"self_link": "{base}/bugs/{BUG_ID}/+watch/{id}", "bug_link": "{base}/bugs/{BUG_ID}", "bug_tracker_link": "{base}/bugs/bugtrackers/{TRACKER_NAME}", "remote_bug": "658", "title": "{TRACKER_NAME} #658", "url": "{url}", "web_link": "https://bugs.launchpad.net/bugs/{BUG_ID}/+watch/{id}"}}"#)
@@ -992,6 +1016,7 @@ fn github_watch_json(base: &str, id: u64, url: &str) -> String {
 /// `bug_link_bug_id` (normally 42) with an optional watch link. Always
 /// carries a valid `target_link` (real tasks have targets; bug watches do
 /// not, and the preflight now rejects target-less entries).
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 fn apport_task_json(base: &str, bug_link_bug_id: u64, watch_link: Option<&str>) -> String {
     let watch_entry = match watch_link {
@@ -1005,6 +1030,7 @@ fn apport_task_json(base: &str, bug_link_bug_id: u64, watch_link: Option<&str>) 
 
 /// Plain 200 JSON GET (mockito's default status; the client checks status
 /// only and does not care about the MIME type).
+#[cfg(feature = "authentication")]
 async fn mock_json_get(server: &mut Server, path: &str, body: &str) -> mockito::Mock {
     server
         .mock("GET", path)
@@ -1013,6 +1039,7 @@ async fn mock_json_get(server: &mut Server, path: &str, body: &str) -> mockito::
         .await
 }
 
+#[cfg(feature = "authentication")]
 fn query_by_base_url_path(base_url: &str) -> String {
     format!(
         "/bugs/bugtrackers?ws.op=queryByBaseURL&base_url={}",
@@ -1020,6 +1047,7 @@ fn query_by_base_url_path(base_url: &str) -> String {
     )
 }
 
+#[cfg(feature = "authentication")]
 fn get_by_name_path(name: &str) -> String {
     format!(
         "/bugs/bugtrackers?ws.op=getByName&name={}",
@@ -1028,6 +1056,7 @@ fn get_by_name_path(name: &str) -> String {
 }
 
 /// Mock the `queryByBaseURL` preflight lookup for `base_url`.
+#[cfg(feature = "authentication")]
 async fn mock_query_by_base_url(
     server: &mut Server,
     base_url: &str,
@@ -1043,6 +1072,7 @@ async fn mock_query_by_base_url(
 }
 
 /// Mock the `getByName` tracker lookup for `name` returning a raw body.
+#[cfg(feature = "authentication")]
 async fn mock_get_tracker_by_name_body(
     server: &mut Server,
     name: &str,
@@ -1056,12 +1086,14 @@ async fn mock_get_tracker_by_name_body(
 }
 
 /// A mock that asserts the described request is never issued.
+#[cfg(feature = "authentication")]
 async fn mock_never(server: &mut Server, method: &str, path: &str) -> mockito::Mock {
     server.mock(method, path).expect(0).create_async().await
 }
 
 /// [`bugs::EnsureBugTrackerParams`] with an optional name; title/summary
 /// unset (the via-location test extends this with its metadata).
+#[cfg(feature = "authentication")]
 fn ensure_params<'a>(
     base_url: &'a str,
     bug_tracker_type: &'a str,
@@ -1077,12 +1109,14 @@ fn ensure_params<'a>(
 }
 
 /// Mock the apport task eligibility-preflight GET (valid `target_link`).
+#[cfg(feature = "authentication")]
 async fn mock_apport_task_get(server: &mut Server) -> mockito::Mock {
     let base = server.url();
     mock_json_get(server, TASK_PATH, &apport_task_json(&base, BUG_ID, None)).await
 }
 
 /// Mock the bug-watches collection returning the single entry `entries`.
+#[cfg(feature = "authentication")]
 async fn mock_list_watches(server: &mut Server, entries: &str) -> mockito::Mock {
     let body = if entries.is_empty() {
         r#"{"entries": [], "total_size": 0, "start": 0}"#.to_string()
@@ -1094,6 +1128,7 @@ async fn mock_list_watches(server: &mut Server, entries: &str) -> mockito::Mock 
 
 /// Factory ensureBugTracker POST answering 201 + Location for
 /// `tracker_name`, plus the follow-up GET returning `tracker_body`.
+#[cfg(feature = "authentication")]
 async fn mock_ensure_tracker_created(
     server: &mut Server,
     tracker_name: &str,
@@ -1123,6 +1158,7 @@ async fn mock_ensure_tracker_created(
 
 /// Factory addWatch POST (explicit form-body match) answering 201 +
 /// Location for the canonical issue number 658.
+#[cfg(feature = "authentication")]
 async fn mock_add_watch_created(
     server: &mut Server,
     tracker_url: &str,
@@ -1146,6 +1182,7 @@ async fn mock_add_watch_created(
 }
 
 /// Mock the apport task PATCH that links `watch_api_url`.
+#[cfg(feature = "authentication")]
 async fn mock_patch_watch_link(server: &mut Server, watch_api_url: &str) -> mockito::Mock {
     let base = server.url();
     server
@@ -1158,12 +1195,14 @@ async fn mock_patch_watch_link(server: &mut Server, watch_api_url: &str) -> mock
         .await
 }
 
+#[cfg(feature = "authentication")]
 async fn assert_all(mocks: &[mockito::Mock]) {
     for mock in mocks {
         mock.assert_async().await;
     }
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn link_bug_task_remote_propagates_task_patch_failure_for_reused_watch() {
@@ -1188,6 +1227,7 @@ async fn link_bug_task_remote_propagates_task_patch_failure_for_reused_watch() {
     assert_all(&[get_task, tracker_mock, list_watches, patch_task]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn link_bug_task_remote_canonicalises_github_remote_bug_number() {
@@ -1218,6 +1258,7 @@ async fn link_bug_task_remote_canonicalises_github_remote_bug_number() {
     assert_all(&[get_task, tracker_mock, list_watches, post_watch, get_watch, patch_task]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn ensure_bug_tracker_creates_tracker_via_location() {
@@ -1265,7 +1306,7 @@ async fn ensure_bug_tracker_creates_tracker_via_location() {
 }
 
 #[rustfmt::skip]
-#[cfg(feature = "auth")]
+#[cfg(feature = "authentication")]
 #[tokio::test]
 async fn ensure_bug_tracker_foreign_location_is_not_fetched_with_credentials() {
     // Regression test: ensureBugTracker's Location used to be fetched without
@@ -1299,6 +1340,7 @@ async fn ensure_bug_tracker_foreign_location_is_not_fetched_with_credentials() {
     assert_all(&[preflight, post, foreign_request]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn ensure_bug_tracker_read_back_failure_reports_possible_creation() {
@@ -1333,6 +1375,7 @@ async fn ensure_bug_tracker_read_back_failure_reports_possible_creation() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn ensure_bug_tracker_reuses_existing_tracker_without_posting() {
@@ -1353,6 +1396,7 @@ async fn ensure_bug_tracker_reuses_existing_tracker_without_posting() {
     assert_all(&[preflight, get_by_name, post]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn ensure_bug_tracker_explicit_name_collision_and_equivalence() {
@@ -1389,6 +1433,7 @@ async fn ensure_bug_tracker_explicit_name_collision_and_equivalence() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn ensure_bug_tracker_rejects_mismatched_returned_tracker() {
@@ -1424,6 +1469,7 @@ async fn ensure_bug_tracker_rejects_mismatched_returned_tracker() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn ensure_bug_tracker_propagates_api_errors_without_retry() {
@@ -1471,6 +1517,7 @@ async fn ensure_bug_tracker_propagates_api_errors_without_retry() {
     assert_all(&[preflight, post]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn ensure_github_bug_tracker_registers_tracker_without_name() {
@@ -1511,6 +1558,7 @@ async fn ensure_github_bug_tracker_registers_tracker_without_name() {
     assert_all(&[preflight, get_by_name, post, no_name_sent, fetch]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn ensure_github_bug_tracker_reuses_existing_correct_tracker() {
@@ -1530,6 +1578,7 @@ async fn ensure_github_bug_tracker_reuses_existing_correct_tracker() {
     assert_all(&[preflight, get_by_name, post]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn ensure_github_bug_tracker_rejects_mistyped_existing_tracker() {
@@ -1551,6 +1600,7 @@ async fn ensure_github_bug_tracker_rejects_mistyped_existing_tracker() {
     assert_all(&[preflight, post]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn link_github_bug_task_end_to_end_creates_tracker_and_watch() {
@@ -1575,6 +1625,7 @@ async fn link_github_bug_task_end_to_end_creates_tracker_and_watch() {
     assert_all(&[get_task, preflight, post_tracker, fetch_tracker, list_watches, post_watch, fetch_watch, patch_task]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn link_github_bug_task_reuses_tracker_watch_and_pull_urls() {
@@ -1602,6 +1653,7 @@ async fn link_github_bug_task_reuses_tracker_watch_and_pull_urls() {
     assert_all(&[get_task, preflight, list_watches, patch_task, post_tracker, post_watch]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn link_github_bug_task_reuses_watch_registered_via_other_api_version() {
@@ -1634,6 +1686,7 @@ async fn link_github_bug_task_reuses_watch_registered_via_other_api_version() {
     assert_all(&[get_task, preflight, list_watches, patch_task, post_tracker, post_watch]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn link_github_bug_task_fails_closed_on_ineligible_tasks() {
@@ -1677,6 +1730,7 @@ async fn link_github_bug_task_fails_closed_on_ineligible_tasks() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn link_github_bug_task_rejects_reused_watch_with_invalid_url() {
@@ -1705,6 +1759,7 @@ async fn link_github_bug_task_rejects_reused_watch_with_invalid_url() {
     assert_all(&[get_task, preflight, list_watches, post_watch, patch_task]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn link_github_bug_task_rejects_created_watch_with_invalid_url() {
@@ -1734,6 +1789,7 @@ async fn link_github_bug_task_rejects_created_watch_with_invalid_url() {
     assert_all(&[get_task, preflight, post_tracker, fetch_tracker, list_watches, post_watch, fetch_watch, patch_task]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn link_github_bug_task_reports_cleanup_contexts_for_created_watch() {
@@ -1782,6 +1838,7 @@ async fn link_github_bug_task_reports_cleanup_contexts_for_created_watch() {
     }
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn link_bug_task_remote_github_tracker_guards_fail_before_writes() {
@@ -1828,6 +1885,7 @@ async fn link_bug_task_remote_github_tracker_guards_fail_before_writes() {
 // Owner==repo references and remote-linking origin safety
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn link_github_bug_task_links_owner_equals_repo_shorthand() {
@@ -1856,6 +1914,7 @@ async fn link_github_bug_task_links_owner_equals_repo_shorthand() {
     assert_all(&[get_task, preflight, post_tracker, fetch_tracker, list_watches, post_watch, fetch_watch, patch_task]).await;
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn link_github_bug_task_rejects_foreign_task_url_before_any_request() {
@@ -1886,6 +1945,7 @@ async fn link_github_bug_task_rejects_foreign_task_url_before_any_request() {
     spoofed_task.assert_async().await;
 }
 
+#[cfg(feature = "authentication")]
 #[rustfmt::skip]
 #[tokio::test]
 async fn link_bug_task_remote_rejects_foreign_tracker_url_without_fetching_it() {

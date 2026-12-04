@@ -156,7 +156,7 @@ fn sanitize_plain_fragment(text: &str) -> String {
     out
 }
 
-fn sanitize_terminal_fragment(text: &str) -> String {
+pub(crate) fn sanitize_terminal_fragment(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -725,7 +725,7 @@ mod tests {
     async fn download_files_with_progress_skips_mkdir_on_empty_and_redacts_failures() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("never-created");
-        let client = LaunchpadClient::new(None);
+        let client = LaunchpadClient::anonymous();
         let empty = download_files_with_progress(&client, &[], &target, ProgressMode::Plain)
             .await
             .unwrap();
@@ -862,7 +862,7 @@ mod tests {
         let existing = dir.path().join("keep.txt");
         std::fs::write(&existing, b"original").unwrap();
 
-        let client = LaunchpadClient::new(None).with_base_url(base.clone());
+        let client = LaunchpadClient::anonymous().with_base_url(base.clone());
         let err = download_public_file(&client, &format!("{base}/+files/missing.log"), &existing)
             .await
             .unwrap_err();

@@ -3,7 +3,7 @@
 //! Provides lightweight checks to verify:
 //!
 //! * Whether the user has stored OAuth credentials or a hardware-bound grant,
-//!   with the default `auth` feature.
+//!   with the default `authentication` feature.
 //! * Whether the Launchpad REST API is reachable and returning valid responses.
 //!
 //! These checks are intentionally separate from the other domain modules so
@@ -24,11 +24,11 @@
 
 use serde::Deserialize;
 
-#[cfg(feature = "auth")]
+#[cfg(feature = "authentication")]
 use crate::auth;
 use crate::client::LaunchpadClient;
 use crate::error::LpError;
-#[cfg(feature = "auth")]
+#[cfg(feature = "authentication")]
 use crate::hardware_tokens::GrantStore;
 
 // ---------------------------------------------------------------------------
@@ -50,8 +50,9 @@ pub struct ServerStatus {
 }
 
 /// Outcome of checking the user's local authentication credentials.
-#[cfg(feature = "auth")]
-#[derive(Debug, Clone)]
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
+#[derive(Debug, Clone, Default)]
 pub struct AuthStatus {
     /// `true` when a credential file was found and successfully parsed.
     pub logged_in: bool,
@@ -63,6 +64,11 @@ pub struct AuthStatus {
     /// used for authenticated requests.  It is not verified with Launchpad,
     /// because minting a token would need a touch of the security key.
     pub hardware_account: Option<String>,
+    /// Error encountered while loading a stored hardware-bound grant, when one
+    /// is configured or present on disk/keyring but unreadable. When set,
+    /// classic credentials are not consulted so hardware-grant precedence is
+    /// preserved.
+    pub hardware_error: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -78,13 +84,13 @@ struct ApiRoot {
     resource_type_link: Option<String>,
     /// Points to the authenticated user's person resource.
     /// Present and non-null only for authenticated requests.
-    #[cfg(feature = "auth")]
+    #[cfg(feature = "authentication")]
     me_link: Option<String>,
 }
 
 /// Minimal deserialisation of a Launchpad person resource used to extract the
 /// authenticated user's Launchpad username.
-#[cfg(feature = "auth")]
+#[cfg(feature = "authentication")]
 #[derive(Debug, Deserialize)]
 struct MePerson {
     /// Launchpad username (e.g. `"someuser"`), without the leading `~`.
@@ -122,7 +128,7 @@ pub async fn check_server() -> ServerStatus {
                 reachable: false,
                 http_status,
                 resource_type_link: None,
-                error: Some(e.to_string()),
+                error: Some(crate::error::redact_secrets(&e.to_string())),
             }
         }
     }
@@ -135,71 +141,224 @@ pub async fn check_server() -> ServerStatus {
 ///
 /// * If a hardware-bound grant is stored, returns `logged_in: true` with
 ///   `hardware_account` set, without contacting Launchpad.
+/// * If loading a stored hardware-bound grant fails, returns
+///   `AuthStatus { logged_in: false, hardware_error: Some(...), .. }` without
+///   falling back to classic credentials.
 /// * If no credential file exists, returns
 ///   `AuthStatus { logged_in: false, username: None, .. }`.
 /// * If credentials exist and the server is reachable, an authenticated
 ///   request is made to the API root to obtain the Launchpad username from
 ///   the `me_link` field.
 /// * If credentials exist but the server cannot be reached (or the token has
-///   been revoked), returns `AuthStatus { logged_in: true, username: None }`
+///   been revoked), returns `AuthStatus { logged_in: true, username: None, .. }`
 ///   to indicate that local credentials are present but unverified.
-#[cfg(feature = "auth")]
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn check_auth() -> AuthStatus {
+    check_auth_with(&GrantStore::from_env(), auth::load_credentials, None).await
+}
+
+#[cfg(feature = "authentication")]
+async fn check_auth_with(
+    store: &GrantStore,
+    load_classic: impl FnOnce() -> crate::error::Result<auth::Credentials>,
+    api_base_url: Option<&str>,
+) -> AuthStatus {
     // 1. A stored hardware-bound grant takes precedence over classic
     //    credentials, matching how lpcli chooses credentials for requests.
-    if let Ok(Some(credentials)) = GrantStore::from_env().load() {
-        return AuthStatus {
-            logged_in: true,
-            username: None,
-            hardware_account: Some(credentials.grant().account().to_string()),
-        };
+    //    Preserve load errors instead of falling back to classic credentials.
+    match store.load() {
+        Ok(Some(credentials)) => {
+            return AuthStatus {
+                logged_in: true,
+                username: None,
+                hardware_account: Some(credentials.grant().account().to_string()),
+                hardware_error: None,
+            };
+        }
+        Err(err) => {
+            return AuthStatus {
+                logged_in: false,
+                username: None,
+                hardware_account: None,
+                hardware_error: Some(crate::error::redact_secrets(&err.to_string())),
+            };
+        }
+        Ok(None) => {}
     }
 
     // 2. Try to load credentials from the OS keyring or fallback file.
-    let creds = match auth::load_credentials() {
+    let creds = match load_classic() {
         Ok(c) => c,
-        Err(LpError::NotAuthenticated) | Err(LpError::Config(_)) => {
-            return AuthStatus {
-                logged_in: false,
-                username: None,
-                hardware_account: None,
-            };
-        }
-        Err(_) => {
-            return AuthStatus {
-                logged_in: false,
-                username: None,
-                hardware_account: None,
-            };
-        }
+        Err(_) => return AuthStatus::default(),
     };
 
     // 3. Credentials are present; make an authenticated request to the API
     //    root to obtain the `me_link` and extract the Launchpad username.
-    let client = LaunchpadClient::new(Some(creds));
-    let username = match client.get::<ApiRoot>("").await {
-        Ok(root) => {
-            // `me_link` is "https://api.launchpad.net/devel/+me", which
-            // redirects to the authenticated user's person resource.  Follow
-            // it with another authenticated GET to obtain the real username
-            // from the `name` field.
-            if let Some(me_url) = root.me_link {
-                client
-                    .get_url::<MePerson>(&me_url)
-                    .await
-                    .ok()
-                    .and_then(|p| p.name)
-                    .map(|n| format!("~{n}"))
-            } else {
-                None
-            }
-        }
-        Err(_) => None,
-    };
+    let mut client = LaunchpadClient::new(Some(creds));
+    if let Some(base) = api_base_url {
+        client = client.with_base_url(base);
+    }
+    let username = fetch_username(&client).await;
 
     AuthStatus {
         logged_in: true,
         username,
         hardware_account: None,
+        hardware_error: None,
+    }
+}
+
+#[cfg(feature = "authentication")]
+async fn fetch_username(client: &LaunchpadClient) -> Option<String> {
+    let root = client.get::<ApiRoot>("").await.ok()?;
+    // `me_link` is "https://api.launchpad.net/devel/people/+me",
+    // which redirects to the authenticated user's person resource.
+    // Follow it with another authenticated GET to obtain the real
+    // username from the `name` field.
+    let me_url = root.me_link?;
+    client.ensure_same_api_origin(&me_url, "me_link").ok()?;
+    let person = client.get_url::<MePerson>(&me_url).await.ok()?;
+    person.name.map(|n| format!("~{n}"))
+}
+
+#[cfg(all(test, feature = "authentication"))]
+mod tests {
+    use super::*;
+    use crate::hardware_tokens::{
+        HARDWARE_CONSUMER_KEY, HardwareTokenCredentials, HardwareTokenGrant,
+    };
+
+    fn test_classic_creds() -> auth::Credentials {
+        auth::Credentials::new("lpcli", "tok", "topsecret")
+    }
+
+    #[tokio::test]
+    async fn check_auth_follows_same_origin_me_link() {
+        let mut server = mockito::Server::new_async().await;
+        let base = server.url();
+        let dir = tempfile::tempdir().unwrap();
+        let store = GrantStore::File(dir.path().join("missing-grant.json"));
+
+        let root = server
+            .mock("GET", "/")
+            .with_status(200)
+            .with_body(format!(r#"{{"me_link": "{base}/people/+me"}}"#))
+            .expect(1)
+            .create_async()
+            .await;
+        let me = server
+            .mock("GET", "/people/+me")
+            .with_status(200)
+            .with_body(r#"{"name": "alice"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let status = check_auth_with(&store, || Ok(test_classic_creds()), Some(&base)).await;
+        assert!(status.logged_in);
+        assert_eq!(status.username.as_deref(), Some("~alice"));
+        assert_eq!(status.hardware_account, None);
+        assert_eq!(status.hardware_error, None);
+
+        root.assert_async().await;
+        me.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn check_auth_rejects_cross_origin_and_credentialed_me_link() {
+        let mut api = mockito::Server::new_async().await;
+        let mut foreign = mockito::Server::new_async().await;
+        let api_base = api.url();
+        let foreign_base = foreign.url();
+        let dir = tempfile::tempdir().unwrap();
+        let store = GrantStore::File(dir.path().join("missing-grant.json"));
+
+        let never_foreign = foreign
+            .mock("GET", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let root_cross = api
+            .mock("GET", "/")
+            .with_status(200)
+            .with_body(format!(r#"{{"me_link": "{foreign_base}/people/+me"}}"#))
+            .expect(1)
+            .create_async()
+            .await;
+
+        let status = check_auth_with(&store, || Ok(test_classic_creds()), Some(&api_base)).await;
+        assert!(status.logged_in);
+        assert_eq!(status.username, None);
+        assert_eq!(status.hardware_error, None);
+        root_cross.assert_async().await;
+
+        // Embedded userinfo credentials in same-origin me_link are also refused.
+        let authed_host = api_base
+            .strip_prefix("http://")
+            .map(|rest| format!("http://user:secret@{rest}/people/+me"))
+            .unwrap();
+        let root_creds = api
+            .mock("GET", "/")
+            .with_status(200)
+            .with_body(format!(r#"{{"me_link": "{authed_host}"}}"#))
+            .expect(1)
+            .create_async()
+            .await;
+        let never_me = api
+            .mock("GET", "/people/+me")
+            .expect(0)
+            .create_async()
+            .await;
+
+        let status = check_auth_with(&store, || Ok(test_classic_creds()), Some(&api_base)).await;
+        assert!(status.logged_in);
+        assert_eq!(status.username, None);
+        root_creds.assert_async().await;
+        never_me.assert_async().await;
+        never_foreign.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn check_auth_does_not_downgrade_to_classic_when_hardware_grant_fails_to_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("grant.json");
+        std::fs::write(&path, b"{corrupt json").unwrap();
+        let store = GrantStore::File(path);
+
+        let status = check_auth_with(
+            &store,
+            || panic!("classic credentials must not be loaded when hardware grant fails"),
+            None,
+        )
+        .await;
+        assert!(!status.logged_in);
+        assert_eq!(status.username, None);
+        assert_eq!(status.hardware_account, None);
+        assert!(status.hardware_error.is_some());
+    }
+
+    #[tokio::test]
+    async fn check_auth_hardware_grant_takes_precedence_without_classic_or_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("grant.json");
+        let creds = HardwareTokenCredentials::new(
+            HardwareTokenGrant::new("refresh-tok", "refresh-sec", "alice").unwrap(),
+            HARDWARE_CONSUMER_KEY,
+        )
+        .unwrap();
+        std::fs::write(&path, creds.to_json().unwrap().as_bytes()).unwrap();
+        let store = GrantStore::File(path);
+
+        let status = check_auth_with(
+            &store,
+            || panic!("classic credentials must not be loaded when hardware grant is present"),
+            None,
+        )
+        .await;
+        assert!(status.logged_in);
+        assert_eq!(status.username, None);
+        assert_eq!(status.hardware_account.as_deref(), Some("alice"));
+        assert_eq!(status.hardware_error, None);
     }
 }

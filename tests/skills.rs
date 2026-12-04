@@ -1,8 +1,7 @@
-//! Integration test for the `skills` command: the agent skill documentation
-//! (`SKILL.md`) embedded in the binary at compile time is printed to stdout
-//! byte for byte, with no credentials, configuration, or network access.
-
-#![cfg(feature = "auth")]
+//! Integration test for the `skills` command and anonymous CLI startup flags:
+//! the agent skill documentation (`SKILL.md`) embedded in the binary at compile
+//! time is printed to stdout byte for byte, with no credentials, configuration,
+//! or network access.
 
 #[test]
 fn skills_and_its_alias_print_the_embedded_skill_md_byte_for_byte() {
@@ -22,6 +21,8 @@ fn skills_and_its_alias_print_the_embedded_skill_md_byte_for_byte() {
             .env("XDG_CONFIG_HOME", home.path().join("config"))
             .env("http_proxy", "http://127.0.0.1:9")
             .env("https_proxy", "http://127.0.0.1:9")
+            .env_remove("CLICOLOR_FORCE")
+            .env_remove("LPCLI_FORMAT")
             .output()
             .expect("lpcli subprocess failed to start");
         assert!(
@@ -37,6 +38,38 @@ fn skills_and_its_alias_print_the_embedded_skill_md_byte_for_byte() {
         assert_eq!(
             output.stdout, expected,
             "`lpcli {command}` must print SKILL.md byte for byte"
+        );
+    }
+}
+
+#[test]
+fn help_and_version_succeed_without_credentials_or_network() {
+    for flag in ["--help", "--version"] {
+        let home = tempfile::tempdir().expect("create pristine HOME");
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_lpcli"))
+            .args([flag])
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("http_proxy", "http://127.0.0.1:9")
+            .env("https_proxy", "http://127.0.0.1:9")
+            .env_remove("CLICOLOR_FORCE")
+            .env_remove("LPCLI_FORMAT")
+            .output()
+            .expect("lpcli subprocess failed to start");
+        assert!(
+            output.status.success(),
+            "`lpcli {flag}` exited with {:?}",
+            output.status
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "`lpcli {flag}` wrote to stderr: {:?}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("lpcli"),
+            "`lpcli {flag}` stdout should mention lpcli: {stdout:?}"
         );
     }
 }

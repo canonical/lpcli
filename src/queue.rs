@@ -102,7 +102,7 @@ pub struct QueueSearchParams<'a> {
 /// # use lpcli::client::LaunchpadClient;
 /// # use lpcli::queue::{get_package_uploads, QueueSearchParams};
 /// # tokio_test::block_on(async {
-/// let client = LaunchpadClient::new(None);
+/// let client = LaunchpadClient::anonymous();
 /// let params = QueueSearchParams {
 ///     pocket: Some("Proposed"),
 ///     status: Some("New"),
@@ -337,6 +337,8 @@ pub async fn get_binary_properties_raw(
 /// the target archive and component.
 ///
 /// `upload_self_link` is the API self-link of the `PackageUpload` entry.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn accept_from_queue(client: &LaunchpadClient, upload_self_link: &str) -> Result<()> {
     let params = [("ws.op", "acceptFromQueue")];
     client.post_pairs_url_ok(upload_self_link, &params).await
@@ -352,6 +354,8 @@ pub async fn accept_from_queue(client: &LaunchpadClient, upload_self_link: &str)
 ///
 /// If the accept succeeds but the read-back fails, returns
 /// [`LpError::Partial`](crate::error::LpError::Partial).
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn accept_from_queue_raw(
     client: &LaunchpadClient,
     upload_self_link: &str,
@@ -369,6 +373,8 @@ pub async fn accept_from_queue_raw(
 /// have queue-admin permissions for the target archive and component.
 ///
 /// `upload_self_link` is the API self-link of the `PackageUpload` entry.
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn reject_from_queue(
     client: &LaunchpadClient,
     upload_self_link: &str,
@@ -388,6 +394,8 @@ pub async fn reject_from_queue(
 ///
 /// If the reject succeeds but the read-back fails, returns
 /// [`LpError::Partial`](crate::error::LpError::Partial).
+#[cfg(feature = "authentication")]
+#[cfg_attr(docsrs, doc(cfg(feature = "authentication")))]
 pub async fn reject_from_queue_raw(
     client: &LaunchpadClient,
     upload_self_link: &str,
