@@ -937,8 +937,10 @@ lpcli snap request-builds --owner my-username --name my-snap
 ### Package Upload Queues
 
 When `--series` is omitted, queue commands use the distribution's current
-development series. Specify it explicitly to work on a stable release. Use
-`--version` to disambiguate matching uploads; accepting multiple matching versions
+development series. Specify it explicitly to work on a stable release.
+`queue search` also requires `--status` (`new`, `unapproved`, `accepted`, `done`,
+or `rejected`) and accepts one status per call, so search each status separately.
+Use `--version` to disambiguate matching uploads; accepting multiple matching versions
 without it fails rather than choosing one. The mutation examples below select a
 specific series and version.
 

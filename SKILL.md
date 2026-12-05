@@ -34,6 +34,8 @@ Use this skill whenever the user asks about **Launchpad** data, including:
 | Filter bugs by assignee | Add `--assignee <username>` (with or without leading `~`) |
 | Search bugs by keyword | Add `--keyword "<text>"` |
 | Limit results | Add `--limit <n>` |
+| Find upload-queue entries for a **package** | `lpcli queue search --status new --name curl --series noble --exact-match` (run once per status and series; see Package Upload Queues) |
+| Download a queued source package | `lpcli queue download --name curl --status new --arch source --series noble` |
 
 **Counting bugs**: `lpcli bug search` returns one page of matching bugs, up
 to `--limit` (default 25). Never count output lines (for example with
@@ -344,20 +346,41 @@ has never completed a build).
 
 ### Package Upload Queues
 
+`queue search` requires `--status`: one of `new`, `unapproved`, `accepted`,
+`done`, or `rejected` (case-insensitive). There is no "all statuses" value and
+no way to pass several at once, so run one search per status you care about.
+`queue info` and `queue download` require both `--status` and `--arch`;
+`queue accept` and `queue reject` default to `New`.
+
+Two defaults silently narrow a search:
+
+- `--series` defaults to the current development series, so a search without
+  `--series` covers only that series. An empty result does not mean the upload
+  was never queued. There is no "all series" value either: loop over the series
+  you care about; `lpcli package list-series` lists them all and marks the
+  current development one as `Active Development`.
+- `--limit` defaults to 30.
+
+`--name` is a keyword match; add `--exact-match` to match the name exactly
+(valid with `--name` alone or together with `--version`). `queue search` has no
+`--arch` filter; filter `entries[]` instead. `queue info` and `queue download`
+do take `--arch source`. A search that matches nothing exits 0 with an empty
+`entries` list; it is not a not-found error.
+
 | Action | Command |
 |--------|---------|
-| Search queue items | `lpcli queue search --status "New"` |
-| Search by name | `lpcli queue search --status "New" --name curl` |
+| Search queue items | `lpcli queue search --status "New" --series noble` |
+| Search one package | `lpcli queue search --status "New" --name curl --series noble` |
 | Search with pocket/series | `lpcli queue search --status "Unapproved" --series noble --pocket Security` |
 | Exact match search | `lpcli queue search --status "New" --name curl --version 8.5.0-2ubuntu10 --exact-match` |
 | Search a PPA queue | `lpcli queue search --status done --ppa my-username/my-ppa --series tenacious` |
-| Download queue files | `lpcli queue download --name curl --status "New" --arch source` |
+| Download queue files | `lpcli queue download --name curl --status "New" --arch source --series noble` |
 | Download PPA queue files | `lpcli queue download --name mutter --status done --arch source --ppa my-username/my-ppa --series tenacious` |
-| Show binary details | `lpcli queue info --name curl --status "New" --arch amd64` |
+| Show binary details | `lpcli queue info --name curl --status "New" --arch amd64 --series noble` |
 | Show PPA queue details | `lpcli queue info --name mutter --status done --arch source --ppa my-username/my-ppa --series tenacious` |
-| Accept a package | `lpcli queue accept --name curl --status "New" --arch source` |
+| Accept a package | `lpcli queue accept --name curl --status "New" --arch source --series noble` |
 | Accept from a PPA | `lpcli queue accept --name mutter --version 51.0-1ubuntu4 --status unapproved --arch source --ppa my-username/my-ppa --series tenacious` |
-| Reject a package | `lpcli queue reject --name curl --status "New" --arch source --comment "Reason"` |
+| Reject a package | `lpcli queue reject --name curl --status "New" --arch source --series noble --comment "Reason"` |
 | Reject from a PPA | `lpcli queue reject --name mutter --version 51.0-1ubuntu4 --status unapproved --arch source --ppa my-username/my-ppa --series tenacious --comment "Reason"` |
 
 ### Access Tokens
@@ -554,11 +577,36 @@ lpcli git proposals --path "~my-username/launchpad/+git/myrepo" --status "Needs 
 
 ### Review the upload queue
 
+`queue search`, `queue info`, and `queue download` require `--status`, and there
+is no "all statuses" option, so repeat the search for each status you need.
+`--series` defaults to the current development series, so pass it for any other
+release.
+
 ```bash
-lpcli queue search --status "New" --name curl
-lpcli queue info --name curl --status "New" --arch source
-lpcli queue download --name curl --status "New" --arch source
-lpcli queue accept --name curl --status "New" --arch source
+lpcli queue search --status "New" --name curl --series noble
+lpcli queue info --name curl --status "New" --arch source --series noble
+lpcli queue download --name curl --status "New" --arch source --series noble
+lpcli queue accept --name curl --status "New" --arch source --series noble
+```
+
+### Is a package queued?
+
+`new` and `unapproved` are the actionable states; `accepted` means accepted but
+not yet published, and `done` means fully processed. Search each state
+separately, and always name the series: without `--series` every command below
+would quietly answer for the development series only.
+
+An upload belongs to one series, so a hardcoded `--series noble` can miss it.
+If you do not know the release, run `lpcli package list-series` and repeat the
+search for each series it lists. `--exact-match` stops the keyword match from also
+catching similarly named packages.
+
+```bash
+lpcli --format json queue search --status new --name unattended-upgrades --series noble --exact-match
+lpcli --format json queue search --status unapproved --name unattended-upgrades --series noble --exact-match
+lpcli --format json queue search --status accepted --name unattended-upgrades --series noble --exact-match
+lpcli --format json queue search --status done --name unattended-upgrades --series noble --exact-match
+lpcli --format json queue search --status rejected --name unattended-upgrades --series noble --exact-match
 ```
 
 ### Review a PPA upload queue
