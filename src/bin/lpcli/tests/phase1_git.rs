@@ -10,44 +10,16 @@
 //! `git comments` is an lpcli-defined object whose `all_comments` and
 //! `inline_comments` members are Launchpad's responses, unchanged.
 
+use super::mock_support::{
+    LP, assert_calls_at_least, mock_get_json, mock_get_json_when, rebase, stable,
+};
 #[allow(unused_imports)]
 use super::*;
 use crate::output::tests::{assert_plain_invariants, assert_tsv_invariants};
-use mockito::Matcher;
+use httpmock::{Method::GET, MockServer};
 use serde_json::{Value, json};
 
-const LP: &str = "https://api.launchpad.net/devel";
 const REPO: &str = "~owner/project/+git/repo";
-
-/// Replace the production API root in every string, so links in mocked
-/// bodies point at the mock server.
-fn rebase(value: Value, base: &str) -> Value {
-    match value {
-        Value::String(text) => Value::String(text.replace(LP, base)),
-        Value::Array(values) => values.into_iter().map(|v| rebase(v, base)).collect(),
-        Value::Object(map) => map
-            .into_iter()
-            .map(|(key, value)| (key, rebase(value, base)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-        other => other,
-    }
-}
-
-/// The JSON with the mock-server URL replaced by the production API root,
-/// so snapshots do not depend on the server's port.
-fn stable(value: &Value, base: &str) -> Value {
-    match value {
-        Value::String(text) => Value::String(text.replace(base, LP)),
-        Value::Array(values) => values.iter().map(|v| stable(v, base)).collect(),
-        Value::Object(map) => map
-            .iter()
-            .map(|(key, value)| (key.clone(), stable(value, base)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-        other => other.clone(),
-    }
-}
 
 macro_rules! assert_json_report {
     ($name:expr, $value:expr) => {
@@ -229,14 +201,10 @@ fn git_reads_reject_quiet() {
 
 #[tokio::test]
 async fn git_show_prints_the_launchpad_entry() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let body = rebase(repository_json("repo"), &base);
-    let mock = server
-        .mock("GET", format!("/{REPO}").as_str())
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let mock = mock_get_json(&server, &format!("/{REPO}"), &body).await;
     let client = mock_read_client(&server, false);
     let report = git_report(&client, git_command(&["show", "--path", REPO]))
         .await
@@ -252,19 +220,20 @@ async fn git_show_prints_the_launchpad_entry() {
 
 #[tokio::test]
 async fn git_default_prints_the_launchpad_entry() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let body = rebase(repository_json("project"), &base);
     let target = format!("{base}/project");
-    let mock = server
-        .mock("GET", "/+git")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getDefaultRepository".into()),
-            Matcher::UrlEncoded("target".into(), target),
-        ]))
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let mock = mock_get_json_when(
+        &server,
+        "/+git",
+        |when| {
+            when.query_param("ws.op", "getDefaultRepository")
+                .query_param("target", target)
+        },
+        &body,
+    )
+    .await;
     let client = mock_read_client(&server, false);
     let report = git_report(&client, git_command(&["default", "--target", "project"]))
         .await
@@ -279,48 +248,47 @@ async fn git_default_prints_the_launchpad_entry() {
 async fn git_default_handles_source_packages_null_and_invalid_targets() {
     use clap::CommandFactory as _;
 
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let pkg_body = rebase(repository_json("unbound"), &base);
 
-    let pkg_mock = server
-        .mock("GET", "/+git")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getDefaultRepository".into()),
-            Matcher::UrlEncoded("target".into(), format!("{base}/ubuntu/+source/unbound")),
-        ]))
-        .with_body(pkg_body.to_string())
-        .create_async()
-        .await;
+    let pkg_mock = mock_get_json_when(
+        &server,
+        "/+git",
+        |when| {
+            when.query_param("ws.op", "getDefaultRepository")
+                .query_param("target", format!("{base}/ubuntu/+source/unbound"))
+        },
+        &pkg_body,
+    )
+    .await;
     let null_mock = server
-        .mock("GET", "/+git")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getDefaultRepository".into()),
-            Matcher::UrlEncoded("target".into(), format!("{base}/unbound")),
-        ]))
-        .with_status(200)
-        .with_body("null")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path("/+git")
+                .query_param("ws.op", "getDefaultRepository")
+                .query_param("target", format!("{base}/unbound"));
+            then.status(200).body("null");
+        })
         .await;
     let distro_mock = server
-        .mock("GET", "/+git")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getDefaultRepository".into()),
-            Matcher::UrlEncoded("target".into(), format!("{base}/ubuntu")),
-        ]))
-        .with_status(400)
-        .with_body("target: (None, None)")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path("/+git")
+                .query_param("ws.op", "getDefaultRepository")
+                .query_param("target", format!("{base}/ubuntu"));
+            then.status(400).body("target: (None, None)");
+        })
         .await;
     let series_mock = server
-        .mock("GET", "/+git")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getDefaultRepository".into()),
-            Matcher::UrlEncoded("target".into(), format!("{base}/tenacious")),
-        ]))
-        .with_status(400)
-        .with_body(format!("target: No such object \"{base}/tenacious\"."))
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path("/+git")
+                .query_param("ws.op", "getDefaultRepository")
+                .query_param("target", format!("{base}/tenacious"));
+            then.status(400)
+                .body(format!("target: No such object \"{base}/tenacious\"."));
+        })
         .await;
 
     let client = mock_read_client(&server, false);
@@ -413,33 +381,33 @@ fn git_fields_select_launchpad_attributes() {
 
 #[tokio::test]
 async fn git_list_person_repos_follows_pages_into_one_collection() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let first = rebase(repository_json("one"), &base);
     let second = rebase(repository_json("two"), &base);
-    let page_one = server
-        .mock("GET", "/+git")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getRepositories".into()),
-            Matcher::UrlEncoded("target".into(), format!("{base}/~owner")),
-        ]))
-        .with_body(
-            json!({
-                "total_size": 2,
-                "start": 0,
-                "entries": [first],
-                "next_collection_link": format!("{base}/+git?ws.op=getRepositories&target={base}%2F~owner&ws.start=1&ws.size=1"),
-            })
-            .to_string(),
-        )
-        .create_async()
-        .await;
-    let page_two = server
-        .mock("GET", "/+git")
-        .match_query(Matcher::UrlEncoded("ws.start".into(), "1".into()))
-        .with_body(json!({"start": 1, "entries": [second]}).to_string())
-        .create_async()
-        .await;
+    let page_one = mock_get_json_when(
+        &server,
+        "/+git",
+        |when| {
+            when.query_param("ws.op", "getRepositories")
+                .query_param("target", format!("{base}/~owner"))
+                .query_param_count(".*", ".*", 2)
+        },
+        &json!({
+            "total_size": 2,
+            "start": 0,
+            "entries": [first],
+            "next_collection_link": format!("{base}/+git?ws.op=getRepositories&target={base}%2F~owner&ws.start=1&ws.size=1"),
+        }),
+    )
+    .await;
+    let page_two = mock_get_json_when(
+        &server,
+        "/+git",
+        |when| when.query_param("ws.start", "1"),
+        &json!({"start": 1, "entries": [second]}),
+    )
+    .await;
     let client = mock_read_client(&server, false);
     let report = git_report(
         &client,
@@ -463,21 +431,22 @@ async fn git_list_person_repos_follows_pages_into_one_collection() {
 
 #[tokio::test]
 async fn git_list_target_prints_the_launchpad_collection() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let body = collection(vec![
         rebase(repository_json("one"), &base),
         rebase(repository_json("two"), &base),
     ]);
-    let mock = server
-        .mock("GET", "/+git")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getRepositories".into()),
-            Matcher::UrlEncoded("target".into(), format!("{base}/project")),
-        ]))
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let mock = mock_get_json_when(
+        &server,
+        "/+git",
+        |when| {
+            when.query_param("ws.op", "getRepositories")
+                .query_param("target", format!("{base}/project"))
+        },
+        &body,
+    )
+    .await;
     let client = mock_read_client(&server, false);
     let report = git_report(&client, git_command(&["list", "--target", "project"]))
         .await
@@ -492,8 +461,8 @@ async fn git_list_target_prints_the_launchpad_collection() {
 
 #[tokio::test]
 async fn git_refs_prints_the_launchpad_collection() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let entries = vec![
         rebase(
             ref_json(
@@ -508,11 +477,7 @@ async fn git_refs_prints_the_launchpad_collection() {
         ),
     ];
     let body = collection(entries);
-    let mock = server
-        .mock("GET", format!("/{REPO}/refs").as_str())
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let mock = mock_get_json(&server, &format!("/{REPO}/refs"), &body).await;
     let client = mock_read_client(&server, false);
     let report = git_report(&client, git_command(&["refs", "--path", REPO]))
         .await
@@ -531,21 +496,22 @@ async fn git_refs_prints_the_launchpad_collection() {
 
 #[tokio::test]
 async fn git_proposals_prints_the_launchpad_collection() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let body = collection(vec![
         rebase(proposal_json(11, "Needs review"), &base),
         rebase(proposal_json(12, "Approved"), &base),
     ]);
-    let mock = server
-        .mock("GET", format!("/{REPO}").as_str())
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getMergeProposals".into()),
-            Matcher::UrlEncoded("status".into(), "Needs review".into()),
-        ]))
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let mock = mock_get_json_when(
+        &server,
+        &format!("/{REPO}"),
+        |when| {
+            when.query_param("ws.op", "getMergeProposals")
+                .query_param("status", "Needs review")
+        },
+        &body,
+    )
+    .await;
     let client = mock_read_client(&server, false);
     let report = git_report(
         &client,
@@ -569,22 +535,19 @@ async fn git_proposals_prints_the_launchpad_collection() {
 
 #[tokio::test]
 async fn git_diffs_prints_the_launchpad_collection() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
-    let mp = server
-        .mock("GET", format!("/{REPO}/+merge/1").as_str())
-        .with_body(rebase(proposal_json(1, "Needs review"), &base).to_string())
-        .create_async()
-        .await;
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
+    let mp = mock_get_json(
+        &server,
+        &format!("/{REPO}/+merge/1"),
+        &rebase(proposal_json(1, "Needs review"), &base),
+    )
+    .await;
     let body = collection(vec![
         rebase(preview_diff_json(76), &base),
         rebase(preview_diff_json(77), &base),
     ]);
-    let diffs = server
-        .mock("GET", format!("/{REPO}/+merge/1/preview_diffs").as_str())
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let diffs = mock_get_json(&server, &format!("/{REPO}/+merge/1/preview_diffs"), &body).await;
     let client = mock_read_client(&server, false);
     let report = git_report(
         &client,
@@ -633,24 +596,25 @@ diff --git a/lib/model.py b/lib/model.py
 
 #[tokio::test]
 async fn git_comments_is_an_lpcli_object_of_unmodified_launchpad_responses() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
-    let mp = server
-        .mock("GET", format!("/{REPO}/+merge/1").as_str())
-        .match_query(Matcher::Missing)
-        .with_body(rebase(proposal_json(1, "Needs review"), &base).to_string())
-        .expect_at_least(1)
-        .create_async()
-        .await;
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
+    let mp = mock_get_json_when(
+        &server,
+        &format!("/{REPO}/+merge/1"),
+        |when| when.query_param_count(".*", ".*", 0),
+        &rebase(proposal_json(1, "Needs review"), &base),
+    )
+    .await;
     let comments_body = collection(vec![
         rebase(review_comment_json(5, Some("Approve")), &base),
         rebase(review_comment_json(6, None), &base),
     ]);
-    let comments = server
-        .mock("GET", format!("/{REPO}/+merge/1/all_comments").as_str())
-        .with_body(comments_body.to_string())
-        .create_async()
-        .await;
+    let comments = mock_get_json(
+        &server,
+        &format!("/{REPO}/+merge/1/all_comments"),
+        &comments_body,
+    )
+    .await;
     let inline_body = json!([
         {
             "line_number": "6",
@@ -660,23 +624,25 @@ async fn git_comments_is_an_lpcli_object_of_unmodified_launchpad_responses() {
         },
         {"line_number": "99", "person": format!("{base}/~other"), "text": "Unmapped", "date": null},
     ]);
-    let inline = server
-        .mock("GET", format!("/{REPO}/+merge/1").as_str())
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getInlineComments".into()),
-            Matcher::UrlEncoded("previewdiff_id".into(), "77".into()),
-        ]))
-        .with_body(inline_body.to_string())
-        .create_async()
-        .await;
+    let inline = mock_get_json_when(
+        &server,
+        &format!("/{REPO}/+merge/1"),
+        |when| {
+            when.query_param("ws.op", "getInlineComments")
+                .query_param("previewdiff_id", "77")
+        },
+        &inline_body,
+    )
+    .await;
     // The diff text itself is only fetched from code.launchpad.net, so a
     // mock-server `diff_text_link` leaves every location unknown, without a
     // network request. Locations are covered by the unit test below.
-    let diff = server
-        .mock("GET", format!("/{REPO}/+merge/1/+preview-diff/77").as_str())
-        .with_body(rebase(preview_diff_json(77), &base).to_string())
-        .create_async()
-        .await;
+    let diff = mock_get_json(
+        &server,
+        &format!("/{REPO}/+merge/1/+preview-diff/77"),
+        &rebase(preview_diff_json(77), &base),
+    )
+    .await;
 
     let client = mock_read_client(&server, false);
     let report = git_report(
@@ -697,7 +663,7 @@ async fn git_comments_is_an_lpcli_object_of_unmodified_launchpad_responses() {
     assert!(plain.contains("Location: diff line 6\n"), "{plain}");
     assert!(plain.contains("Vote: Approve\n"), "{plain}");
     assert_json_report!("git_comments_json", stable(&report.json, &base));
-    mp.assert_async().await;
+    assert_calls_at_least(&mp, 1).await;
     comments.assert_async().await;
     inline.assert_async().await;
     diff.assert_async().await;

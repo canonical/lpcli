@@ -991,34 +991,23 @@ fn public_distribution_reads_do_not_require_auth() {
     }
 }
 
-/// Start a mock server outside mockito's shared server pool.
-///
-/// `tokio::try_join!` cancels sibling requests when one fails, but a
-/// cancelled request can still reach the server afterwards. Pooled servers
-/// are reset and reused (by a later loop iteration or another test), so such
-/// a late request would be counted against an unrelated mock. A dedicated
-/// server keeps its state, and any late requests, isolated.
-async fn isolated_mock_server() -> mockito::Server {
-    mockito::Server::new_with_opts_async(mockito::ServerOpts::default()).await
-}
-
 #[cfg(feature = "authentication")]
-fn mock_read_client(server: &mockito::Server, signed: bool) -> LaunchpadClient {
+fn mock_read_client(server: &httpmock::MockServer, signed: bool) -> LaunchpadClient {
     if signed {
         LaunchpadClient::new(Some(auth::Credentials::new(
             "lpcli",
             "test-token",
             "secret",
         )))
-        .with_base_url(server.url())
+        .with_base_url(server.base_url())
     } else {
-        LaunchpadClient::anonymous().with_base_url(server.url())
+        LaunchpadClient::anonymous().with_base_url(server.base_url())
     }
 }
 
 #[cfg(not(feature = "authentication"))]
-fn mock_read_client(server: &mockito::Server, _signed: bool) -> LaunchpadClient {
-    LaunchpadClient::anonymous().with_base_url(server.url())
+fn mock_read_client(server: &httpmock::MockServer, _signed: bool) -> LaunchpadClient {
+    LaunchpadClient::anonymous().with_base_url(server.base_url())
 }
 
 #[cfg(feature = "authentication")]
@@ -1229,24 +1218,23 @@ async fn private_capable_metadata_is_signed_from_the_first_request() {
             args.push("--authenticated");
         }
         let policy = parsed_read_policy(&args);
-        let mut server = mockito::Server::new_async().await;
+        let server = httpmock::MockServer::start_async().await;
         let signed = server
-            .mock("GET", "/bugs/59/messages")
-            .match_header(
-                "authorization",
-                mockito::Matcher::Regex("oauth_token=\"test-token\"".into()),
-            )
-            .with_body(r#"{"entries":[{"content":"private"}]}"#)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET)
+                    .path("/bugs/59/messages")
+                    .header_matches("authorization", r#"oauth_token="test-token""#);
+                then.status(200)
+                    .body(r#"{"entries":[{"content":"private"}]}"#);
+            })
             .await;
         let attachments = server
-            .mock("GET", "/bugs/59/attachments")
-            .match_header(
-                "authorization",
-                mockito::Matcher::Regex("oauth_token=\"test-token\"".into()),
-            )
-            .with_body(r#"{"entries":[]}"#)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET)
+                    .path("/bugs/59/attachments")
+                    .header_matches("authorization", r#"oauth_token="test-token""#);
+                then.status(200).body(r#"{"entries":[]}"#);
+            })
             .await;
         let loads = std::cell::Cell::new(0);
         let client = read_client_with_auth(policy, || {
@@ -1264,54 +1252,70 @@ async fn private_capable_metadata_is_signed_from_the_first_request() {
 
 #[tokio::test]
 async fn public_comments_do_not_load_auth_or_retry_on_denial() {
-    for status in [200, 401, 403, 404, 500] {
-        // Failing statuses cancel the concurrent attachments request, which
-        // may arrive late; see `isolated_mock_server`.
-        let mut server = isolated_mock_server().await;
+    for status in [200u16, 401, 403, 404, 500] {
+        // Each `MockServer` is dedicated, so a cancelled concurrent attachments
+        // request that arrives late stays isolated to this iteration.
+        let server = httpmock::MockServer::start_async().await;
         let comments = server
-            .mock("GET", "/bugs/59/messages")
-            .match_header("authorization", mockito::Matcher::Missing)
-            .with_status(status)
-            .with_body(r#"{"entries":[{"content":"public"}]}"#)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET)
+                    .path("/bugs/59/messages")
+                    .header_missing("authorization");
+                then.status(status)
+                    .body(r#"{"entries":[{"content":"public"}]}"#);
+            })
             .await;
-        let mut attachments_builder = server
-            .mock("GET", "/bugs/59/attachments")
-            .match_header("authorization", mockito::Matcher::Missing)
-            .with_body(r#"{"entries":[]}"#);
-        if status != 200 {
-            // `fetch_bug_comments` uses `tokio::try_join!`, which cancels the
-            // concurrent attachments request if `get_bug_comments` errors first.
-            attachments_builder = attachments_builder.expect_at_most(1);
-        }
-        let attachments = attachments_builder.create_async().await;
+        let attachments = server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET)
+                    .path("/bugs/59/attachments")
+                    .header_missing("authorization");
+                then.status(200).body(r#"{"entries":[]}"#);
+            })
+            .await;
         let client = read_client_with_auth(ReadAuthPolicy::Anonymous, || panic!("must not prompt"))
             .unwrap()
-            .with_base_url(server.url());
+            .with_base_url(server.base_url());
         let result = fetch_bug_comments(&client, 59).await;
         assert_eq!(result.is_ok(), status == 200);
         comments.assert_async().await;
-        attachments.assert_async().await;
+        if status == 200 {
+            attachments.assert_async().await;
+        } else {
+            // `fetch_bug_comments` uses `tokio::try_join!`, which cancels the
+            // concurrent attachments request if `get_bug_comments` errors first.
+            mock_support::assert_calls_at_most(&attachments, 1).await;
+        }
     }
 }
 
 #[tokio::test]
 async fn failed_page_exposes_no_partial_data_and_is_not_replayed() {
-    // The failed page cancels the concurrent attachments request, which may
-    // arrive late; see `isolated_mock_server`.
-    let mut server = isolated_mock_server().await;
-    let first = server.mock("GET", "/bugs/59/messages")
-        .with_body(serde_json::json!({"entries":[{"content":"must not render"}], "next_collection_link":format!("{}/next",server.url())}).to_string()).create_async().await;
+    let server = httpmock::MockServer::start_async().await;
+    let first = server
+        .mock_async(|when, then| {
+            when.method(httpmock::Method::GET).path("/bugs/59/messages");
+            then.status(200).body(
+                serde_json::json!({
+                    "entries": [{"content": "must not render"}],
+                    "next_collection_link": format!("{}/next", server.base_url()),
+                })
+                .to_string(),
+            );
+        })
+        .await;
     let next = server
-        .mock("GET", "/next")
-        .with_status(401)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(httpmock::Method::GET).path("/next");
+            then.status(401);
+        })
         .await;
     let attachments = server
-        .mock("GET", "/bugs/59/attachments")
-        .with_body(r#"{"entries":[]}"#)
-        .expect_at_most(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/bugs/59/attachments");
+            then.status(200).body(r#"{"entries":[]}"#);
+        })
         .await;
     let client = mock_read_client(&server, true);
     let result = fetch_bug_comments(&client, 59).await;
@@ -1321,42 +1325,52 @@ async fn failed_page_exposes_no_partial_data_and_is_not_replayed() {
     ));
     first.assert_async().await;
     next.assert_async().await;
-    attachments.assert_async().await;
+    mock_support::assert_calls_at_most(&attachments, 1).await;
 }
 
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn optional_url_enrichment_is_tolerant_and_off_origin_unsigned() {
-    let mut api = mockito::Server::new_async().await;
-    let mut files = mockito::Server::new_async().await;
+    let api = httpmock::MockServer::start_async().await;
+    let files = httpmock::MockServer::start_async().await;
     let signed = mock_read_client(&api, true);
     let local = api
-        .mock("GET", "/attachment")
-        .match_header(
-            "authorization",
-            mockito::Matcher::Regex("oauth_token=\"test-token\"".into()),
-        )
-        .with_status(302)
-        .with_header("location", &format!("{}/file", files.url()))
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/attachment")
+                .header_matches("authorization", r#"oauth_token="test-token""#);
+            then.status(302)
+                .header("location", format!("{}/file", files.base_url()));
+        })
+        .await;
+    let external_leaked = files
+        .mock_async(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/denied")
+                .header_exists("authorization");
+            then.status(500)
+                .body("unexpected Authorization header sent off-origin");
+        })
         .await;
     let external = files
-        .mock("GET", "/denied")
-        .match_header("authorization", mockito::Matcher::Missing)
-        .with_status(403)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/denied")
+                .header_missing("authorization");
+            then.status(403);
+        })
         .await;
     let attachments: Vec<bugs::BugAttachment> = serde_json::from_value(serde_json::json!([
-        {"data_link":format!("{}/attachment",api.url())},
-        {"data_link":format!("{}/denied",files.url())},
-        {"data_link":"not a URL"}, {}
+        {"data_link": format!("{}/attachment", api.base_url())},
+        {"data_link": format!("{}/denied", files.base_url())},
+        {"data_link": "not a URL"}, {}
     ]))
     .unwrap();
     let urls = resolve_all_attachment_urls(&signed, &attachments).await;
     assert_eq!(
         urls,
         vec![
-            format!("{}/file", files.url()),
+            format!("{}/file", files.base_url()),
             "—".into(),
             "—".into(),
             "—".into()
@@ -1364,46 +1378,52 @@ async fn optional_url_enrichment_is_tolerant_and_off_origin_unsigned() {
     );
     local.assert_async().await;
     external.assert_async().await;
+    external_leaked.assert_calls_async(0).await;
 }
 
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn metadata_auth_is_not_sent_to_transfers_or_redirected_hosts() {
-    let mut api = mockito::Server::new_async().await;
-    let mut files = mockito::Server::new_async().await;
+    let api = httpmock::MockServer::start_async().await;
+    let files = httpmock::MockServer::start_async().await;
     let metadata = api
-        .mock("GET", "/metadata")
-        .match_header(
-            "authorization",
-            mockito::Matcher::Regex("oauth_token=\"test-token\"".into()),
-        )
-        .with_body(
-            serde_json::json!([
-                format!("{}/source.dsc", api.url()),
-                format!("{}/direct.tar", files.url())
-            ])
-            .to_string(),
-        )
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/metadata")
+                .header_matches("authorization", r#"oauth_token="test-token""#);
+            then.status(200).body(
+                serde_json::json!([
+                    format!("{}/source.dsc", api.base_url()),
+                    format!("{}/direct.tar", files.base_url())
+                ])
+                .to_string(),
+            );
+        })
         .await;
     let redirect = api
-        .mock("GET", "/source.dsc")
-        .match_header("authorization", mockito::Matcher::Missing)
-        .with_status(302)
-        .with_header("location", &format!("{}/source.dsc", files.url()))
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/source.dsc")
+                .header_missing("authorization");
+            then.status(302)
+                .header("location", format!("{}/source.dsc", files.base_url()));
+        })
         .await;
     let transfer = files
-        .mock("GET", "/source.dsc")
-        .match_header("authorization", mockito::Matcher::Missing)
-        .with_body("source")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/source.dsc")
+                .header_missing("authorization");
+            then.status(200).body("source");
+        })
         .await;
     let direct = files
-        .mock("GET", "/direct.tar")
-        .match_header("authorization", mockito::Matcher::Missing)
-        .with_body("archive")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/direct.tar")
+                .header_missing("authorization");
+            then.status(200).body("archive");
+        })
         .await;
     let client = mock_read_client(&api, true);
     let urls: Vec<String> = client.get("/metadata").await.unwrap();
@@ -1439,7 +1459,7 @@ async fn queue_info_targets_the_resolved_archive() {
         ),
         (Some("ppa:owner/test"), None, true),
     ] {
-        let mut server = mockito::Server::new_async().await;
+        let server = httpmock::MockServer::start_async().await;
         let client = mock_read_client(&server, signed);
         let archive = resolve_queue_archive(&client, "ubuntu", archive_arg, ppa.as_ref()).unwrap();
         if archive_arg.is_some_and(|value| value.starts_with("ppa:")) || ppa.is_some() {
@@ -1448,13 +1468,13 @@ async fn queue_info_targets_the_resolved_archive() {
             assert_eq!(archive.label, "ubuntu");
         }
         let uploads = server
-            .mock("GET", "/ubuntu/noble")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getPackageUploads".into()),
-                mockito::Matcher::UrlEncoded("archive".into(), archive.api_url.clone()),
-            ]))
-            .with_body(r#"{"entries":[]}"#)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET)
+                    .path("/ubuntu/noble")
+                    .query_param("ws.op", "getPackageUploads")
+                    .query_param("archive", &archive.api_url);
+                then.status(200).body(r#"{"entries":[]}"#);
+            })
             .await;
         let err = handle_queue_info(
             &Display::from_width(100),
@@ -1655,10 +1675,10 @@ fn queue_commands_accept_archive_and_ppa_flags() {
     }
 }
 
-fn queue_upload_body(server: &mockito::Server) -> String {
+fn queue_upload_body(server: &httpmock::MockServer) -> String {
     serde_json::json!({
         "entries": [{
-            "self_link": format!("{}/ubuntu/noble/+upload/1", server.url()),
+            "self_link": format!("{}/ubuntu/noble/+upload/1", server.base_url()),
             "package_name": "curl",
             "package_version": "8.5.0-2ubuntu10",
             "display_arches": "source",
@@ -1669,34 +1689,36 @@ fn queue_upload_body(server: &mockito::Server) -> String {
 }
 
 #[cfg(feature = "authentication")]
-fn queue_upload_query(archive: &QueueArchive, status: &str) -> mockito::Matcher {
-    mockito::Matcher::AllOf(vec![
-        mockito::Matcher::UrlEncoded("ws.op".into(), "getPackageUploads".into()),
-        mockito::Matcher::UrlEncoded("archive".into(), archive.api_url.clone()),
-        mockito::Matcher::UrlEncoded("status".into(), status.into()),
-        mockito::Matcher::UrlEncoded("name".into(), "curl".into()),
-        mockito::Matcher::UrlEncoded("exact_match".into(), "true".into()),
-    ])
+fn with_queue_upload_query(
+    when: httpmock::When,
+    archive: &QueueArchive,
+    status: &str,
+) -> httpmock::When {
+    when.query_param("ws.op", "getPackageUploads")
+        .query_param("archive", &archive.api_url)
+        .query_param("status", status)
+        .query_param("name", "curl")
+        .query_param("exact_match", "true")
 }
 
 #[tokio::test]
 async fn queue_search_targets_ppa_archive() {
-    let mut server = mockito::Server::new_async().await;
+    let server = httpmock::MockServer::start_async().await;
     let client = mock_read_client(&server, true);
     let ppa = parse_ppa_ref("owner/test").unwrap();
     let archive = resolve_queue_archive(&client, "ubuntu", None, Some(&ppa)).unwrap();
     let body = queue_upload_body(&server);
     let uploads = server
-        .mock("GET", "/ubuntu/noble")
-        .match_query(mockito::Matcher::AllOf(vec![
-            mockito::Matcher::UrlEncoded("ws.op".into(), "getPackageUploads".into()),
-            mockito::Matcher::UrlEncoded("archive".into(), archive.api_url.clone()),
-            mockito::Matcher::UrlEncoded("status".into(), "Done".into()),
-            mockito::Matcher::UrlEncoded("name".into(), "curl".into()),
-            mockito::Matcher::UrlEncoded("ws.size".into(), "30".into()),
-        ]))
-        .with_body(body)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/ubuntu/noble")
+                .query_param("ws.op", "getPackageUploads")
+                .query_param("archive", &archive.api_url)
+                .query_param("status", "Done")
+                .query_param("name", "curl")
+                .query_param("ws.size", "30");
+            then.status(200).body(&body);
+        })
         .await;
 
     handle_queue_search(
@@ -1720,19 +1742,18 @@ async fn queue_search_targets_ppa_archive() {
 
 #[tokio::test]
 async fn queue_search_reports_permission_errors_with_archive() {
-    let mut server = mockito::Server::new_async().await;
+    let server = httpmock::MockServer::start_async().await;
     let client = mock_read_client(&server, true);
     let ppa = parse_ppa_ref("owner/test").unwrap();
     let archive = resolve_queue_archive(&client, "ubuntu", None, Some(&ppa)).unwrap();
     let uploads = server
-        .mock("GET", "/ubuntu/noble")
-        .match_query(mockito::Matcher::AllOf(vec![
-            mockito::Matcher::UrlEncoded("ws.op".into(), "getPackageUploads".into()),
-            mockito::Matcher::UrlEncoded("archive".into(), archive.api_url.clone()),
-        ]))
-        .with_status(403)
-        .with_body("Forbidden")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/ubuntu/noble")
+                .query_param("ws.op", "getPackageUploads")
+                .query_param("archive", &archive.api_url);
+            then.status(403).body("Forbidden");
+        })
         .await;
 
     match handle_queue_search(
@@ -1764,25 +1785,28 @@ async fn queue_search_reports_permission_errors_with_archive() {
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn queue_accept_targets_ppa_archive() {
-    let mut server = mockito::Server::new_async().await;
+    let server = httpmock::MockServer::start_async().await;
     let client = mock_read_client(&server, true);
     let ppa = parse_ppa_ref("owner/test").unwrap();
     let archive = resolve_queue_archive(&client, "ubuntu", None, Some(&ppa)).unwrap();
     let body = queue_upload_body(&server);
     let uploads = server
-        .mock("GET", "/ubuntu/noble")
-        .match_query(queue_upload_query(&archive, "Unapproved"))
-        .with_body(body)
-        .create_async()
+        .mock_async(|when, then| {
+            with_queue_upload_query(
+                when.method(httpmock::Method::GET).path("/ubuntu/noble"),
+                &archive,
+                "Unapproved",
+            );
+            then.status(200).body(&body);
+        })
         .await;
     let accept = server
-        .mock("POST", "/ubuntu/noble/+upload/1")
-        .match_body(mockito::Matcher::UrlEncoded(
-            "ws.op".into(),
-            "acceptFromQueue".into(),
-        ))
-        .with_status(200)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(httpmock::Method::POST)
+                .path("/ubuntu/noble/+upload/1")
+                .form_urlencoded_tuple("ws.op", "acceptFromQueue");
+            then.status(200);
+        })
         .await;
 
     handle_queue_accept(
@@ -1805,25 +1829,29 @@ async fn queue_accept_targets_ppa_archive() {
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn queue_reject_targets_ppa_archive_and_sends_comment() {
-    let mut server = mockito::Server::new_async().await;
+    let server = httpmock::MockServer::start_async().await;
     let client = mock_read_client(&server, true);
     let ppa = parse_ppa_ref("owner/test").unwrap();
     let archive = resolve_queue_archive(&client, "ubuntu", None, Some(&ppa)).unwrap();
     let body = queue_upload_body(&server);
     let uploads = server
-        .mock("GET", "/ubuntu/noble")
-        .match_query(queue_upload_query(&archive, "Unapproved"))
-        .with_body(body)
-        .create_async()
+        .mock_async(|when, then| {
+            with_queue_upload_query(
+                when.method(httpmock::Method::GET).path("/ubuntu/noble"),
+                &archive,
+                "Unapproved",
+            );
+            then.status(200).body(&body);
+        })
         .await;
     let reject = server
-        .mock("POST", "/ubuntu/noble/+upload/1")
-        .match_body(mockito::Matcher::AllOf(vec![
-            mockito::Matcher::UrlEncoded("ws.op".into(), "rejectFromQueue".into()),
-            mockito::Matcher::UrlEncoded("comment".into(), "Needs a bug fix.".into()),
-        ]))
-        .with_status(200)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(httpmock::Method::POST)
+                .path("/ubuntu/noble/+upload/1")
+                .form_urlencoded_tuple("ws.op", "rejectFromQueue")
+                .form_urlencoded_tuple("comment", "Needs a bug fix.");
+            then.status(200);
+        })
         .await;
 
     handle_queue_reject(
@@ -1848,22 +1876,27 @@ async fn queue_reject_targets_ppa_archive_and_sends_comment() {
 #[tokio::test]
 async fn queue_mutations_report_permission_errors_with_archive() {
     for (action, status) in [("accept", 403u16), ("reject", 401u16)] {
-        let mut server = mockito::Server::new_async().await;
+        let server = httpmock::MockServer::start_async().await;
         let client = mock_read_client(&server, true);
         let ppa = parse_ppa_ref("owner/test").unwrap();
         let archive = resolve_queue_archive(&client, "ubuntu", None, Some(&ppa)).unwrap();
         let body = queue_upload_body(&server);
         let uploads = server
-            .mock("GET", "/ubuntu/noble")
-            .match_query(queue_upload_query(&archive, "Unapproved"))
-            .with_body(body)
-            .create_async()
+            .mock_async(|when, then| {
+                with_queue_upload_query(
+                    when.method(httpmock::Method::GET).path("/ubuntu/noble"),
+                    &archive,
+                    "Unapproved",
+                );
+                then.status(200).body(&body);
+            })
             .await;
         let mutation = server
-            .mock("POST", "/ubuntu/noble/+upload/1")
-            .with_status(status as usize)
-            .with_body("Forbidden")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::POST)
+                    .path("/ubuntu/noble/+upload/1");
+                then.status(status).body("Forbidden");
+            })
             .await;
 
         let result = if action == "accept" {
@@ -4830,42 +4863,47 @@ mod output_layer {
 
     #[tokio::test]
     async fn remote_bug_trackers_json_matches_launchpad_through_mock_server() {
-        let mut server = isolated_mock_server().await;
+        let server = httpmock::MockServer::start_async().await;
         let next = format!(
             "{}/bugs/bugtrackers?ws.size=100&memo=100&ws.start=100",
-            server.url()
+            server.base_url()
         );
         let first = tracker_json("github-one", "GitHub one", "GitHub Issues");
         let skipped = tracker_json("debbugs", "Debian Bug tracker", "Debbugs");
         let second = tracker_json("github-two", "GitHub two", "GitHub Issues");
         let page_one = server
-            .mock("GET", "/bugs/bugtrackers")
-            .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "100".into()))
-            .match_header("authorization", mockito::Matcher::Missing)
-            .with_body(
-                serde_json::json!({
-                    "total_size": 300,
-                    "start": 0,
-                    "entries": [first, skipped],
-                    "next_collection_link": next,
-                })
-                .to_string(),
-            )
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET)
+                    .path("/bugs/bugtrackers")
+                    .query_param("ws.size", "100")
+                    .query_param_count(".*", ".*", 1)
+                    .header_missing("authorization");
+                then.status(200).body(
+                    serde_json::json!({
+                        "total_size": 300,
+                        "start": 0,
+                        "entries": [first, skipped],
+                        "next_collection_link": next,
+                    })
+                    .to_string(),
+                );
+            })
             .await;
         let page_two = server
-            .mock("GET", "/bugs/bugtrackers")
-            .match_query(mockito::Matcher::UrlEncoded("memo".into(), "100".into()))
-            .with_body(
-                serde_json::json!({
-                    "total_size": 300,
-                    "start": 100,
-                    "entries": [second, tracker_json("github-three", "GitHub three", "GitHub Issues")],
-                    "next_collection_link": format!("{}/bugs/bugtrackers?ws.start=200", server.url()),
-                })
-                .to_string(),
-            )
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET)
+                    .path("/bugs/bugtrackers")
+                    .query_param("memo", "100");
+                then.status(200).body(
+                    serde_json::json!({
+                        "total_size": 300,
+                        "start": 100,
+                        "entries": [second, tracker_json("github-three", "GitHub three", "GitHub Issues")],
+                        "next_collection_link": format!("{}/bugs/bugtrackers?ws.start=200", server.base_url()),
+                    })
+                    .to_string(),
+                );
+            })
             .await;
 
         let client = mock_read_client(&server, false);
@@ -4967,8 +5005,8 @@ mod output_layer {
 
     #[tokio::test]
     async fn bug_search_through_mock_server_with_redactions() {
-        let mut server = isolated_mock_server().await;
-        let base = server.url();
+        let server = httpmock::MockServer::start_async().await;
+        let base = server.base_url();
         let rebase = |mut value: serde_json::Value| {
             for key in ["self_link", "bug_link", "target_link"] {
                 let link = value[key]
@@ -4986,13 +5024,13 @@ mod output_layer {
             "next_collection_link": format!("{base}/ubuntu/+source/curl?ws.op=searchTasks&ws.size=1&memo=1&ws.start=1"),
         });
         let search = server
-            .mock("GET", "/ubuntu/+source/curl")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "searchTasks".into()),
-                mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()),
-            ]))
-            .with_body(body.to_string())
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET)
+                    .path("/ubuntu/+source/curl")
+                    .query_param("ws.op", "searchTasks")
+                    .query_param("ws.size", "1");
+                then.status(200).body(body.to_string());
+            })
             .await;
 
         let client = mock_read_client(&server, false);
@@ -6679,6 +6717,8 @@ mod anonymous_cli {
     }
 }
 
+#[path = "tests/mock_support.rs"]
+mod mock_support;
 #[path = "tests/phase1_bug.rs"]
 mod phase1_bug;
 #[path = "tests/phase1_builds.rs"]

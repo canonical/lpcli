@@ -1,7 +1,12 @@
 //! Phase 1 CLI tests for identity commands.
 
+use super::mock_support::{mock_get_json, mock_get_json_when, mock_never_foreign};
 use super::*;
 use crate::output::tests::{assert_plain_invariants, assert_tsv_invariants};
+use httpmock::{
+    Method::{GET, POST},
+    Mock, MockServer,
+};
 use lpcli::error::LpError;
 
 const MODES: [OutputMode; 4] = [
@@ -189,43 +194,37 @@ fn hardware_keys_report_passes_launchpad_collection_through() {
 
 #[tokio::test]
 async fn hardware_keys_raw_fetches_every_page_unchanged() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let me = format!("{base}/~example-owner");
-    let root = server
-        .mock("GET", "/")
-        .with_body(serde_json::json!({"me_link": me}).to_string())
-        .create_async()
-        .await;
-    let person = server
-        .mock("GET", "/~example-owner")
-        .with_body(serde_json::json!({"name": "example-owner", "self_link": me}).to_string())
-        .create_async()
-        .await;
+    let root = mock_get_json(&server, "/", &serde_json::json!({"me_link": me})).await;
+    let person = mock_get_json_when(
+        &server,
+        "/~example-owner",
+        |when| when.query_param_count(".*", ".*", 0),
+        &serde_json::json!({"name": "example-owner", "self_link": me}),
+    )
+    .await;
     let first = registered_key(7, "Primary", false);
     let second = registered_key(8, "Old", true);
-    let page1 = server
-        .mock("GET", "/~example-owner")
-        .match_query(mockito::Matcher::UrlEncoded(
-            "ws.op".into(),
-            "getRegisteredAuthenticators".into(),
-        ))
-        .with_body(
-            serde_json::json!({
-                "total_size": 2,
-                "start": 0,
-                "entries": [first],
-                "next_collection_link": format!("{base}/page2"),
-            })
-            .to_string(),
-        )
-        .create_async()
-        .await;
-    let page2 = server
-        .mock("GET", "/page2")
-        .with_body(serde_json::json!({"start": 1, "entries": [second]}).to_string())
-        .create_async()
-        .await;
+    let page1 = mock_get_json_when(
+        &server,
+        "/~example-owner",
+        |when| when.query_param("ws.op", "getRegisteredAuthenticators"),
+        &serde_json::json!({
+            "total_size": 2,
+            "start": 0,
+            "entries": [first],
+            "next_collection_link": format!("{base}/page2"),
+        }),
+    )
+    .await;
+    let page2 = mock_get_json(
+        &server,
+        "/page2",
+        &serde_json::json!({"start": 1, "entries": [second]}),
+    )
+    .await;
 
     let keys = registered_keys_raw(&mock_read_client(&server, true))
         .await
@@ -243,46 +242,43 @@ async fn hardware_keys_raw_fetches_every_page_unchanged() {
 
 #[tokio::test]
 async fn registered_keys_raw_rejects_cross_origin_me_links() {
-    let mut api = isolated_mock_server().await;
-    let mut foreign = isolated_mock_server().await;
-    let api_base = api.url();
-    let foreign_base = foreign.url();
+    let api = MockServer::start_async().await;
+    let foreign = MockServer::start_async().await;
+    let api_base = api.base_url();
+    let foreign_base = foreign.base_url();
 
-    let never_foreign = foreign
-        .mock("GET", mockito::Matcher::Any)
-        .expect(0)
-        .create_async()
-        .await;
+    let never_foreign = mock_never_foreign(&foreign).await;
 
-    let root_cross = api
-        .mock("GET", "/")
-        .with_body(serde_json::json!({"me_link": format!("{foreign_base}/people/+me")}).to_string())
-        .expect(1)
-        .create_async()
-        .await;
+    let root_cross = mock_get_json(
+        &api,
+        "/",
+        &serde_json::json!({"me_link": format!("{foreign_base}/people/+me")}),
+    )
+    .await;
     let client = mock_read_client(&api, true);
     let err = registered_keys_raw(&client).await.unwrap_err();
     assert!(err.to_string().contains("cross-origin"), "{err}");
     root_cross.assert_async().await;
+    root_cross.delete_async().await;
 
-    let root_ok = api
-        .mock("GET", "/")
-        .with_body(serde_json::json!({"me_link": format!("{api_base}/people/+me")}).to_string())
-        .expect(1)
-        .create_async()
-        .await;
-    let person_bad_self = api
-        .mock("GET", "/people/+me")
-        .with_body(serde_json::json!({"self_link": format!("{foreign_base}/~alice")}).to_string())
-        .expect(1)
-        .create_async()
-        .await;
+    let root_ok = mock_get_json(
+        &api,
+        "/",
+        &serde_json::json!({"me_link": format!("{api_base}/people/+me")}),
+    )
+    .await;
+    let person_bad_self = mock_get_json(
+        &api,
+        "/people/+me",
+        &serde_json::json!({"self_link": format!("{foreign_base}/~alice")}),
+    )
+    .await;
     let err = registered_keys_raw(&client).await.unwrap_err();
     assert!(err.to_string().contains("cross-origin"), "{err}");
 
     root_ok.assert_async().await;
     person_bad_self.assert_async().await;
-    never_foreign.assert_async().await;
+    never_foreign.assert_calls_async(0).await;
 }
 
 #[test]
@@ -394,12 +390,12 @@ impl lpcli::hardware_key::Authenticator for FakeKey {
 
 /// Mock a registration with a classic session whose read-back of key 42
 /// answers `status` and `read_back`.
-async fn mock_registration(
-    server: &mut mockito::Server,
-    status: usize,
+async fn mock_registration<'a>(
+    server: &'a MockServer,
+    status: u16,
     read_back: &str,
-) -> Vec<mockito::Mock> {
-    let base = server.url();
+) -> Vec<Mock<'a>> {
+    let base = server.base_url();
     let me = format!("{base}/~example-owner");
     let encode = lpcli::hardware_tokens::encode_base64url;
     let options = serde_json::json!({"publicKey": {
@@ -408,48 +404,48 @@ async fn mock_registration(
         "challenge": encode(&[9; 32]),
         "pubKeyCredParams": [{"type": "public-key", "alg": -7}],
     }});
-    let op = |name: &str| mockito::Matcher::Regex(format!("ws.op={name}"));
     vec![
+        mock_get_json(server, "/", &serde_json::json!({"me_link": me})).await,
+        mock_get_json(
+            server,
+            "/~example-owner",
+            &serde_json::json!({"name": "example-owner", "self_link": me}),
+        )
+        .await,
         server
-            .mock("GET", "/")
-            .with_body(serde_json::json!({"me_link": me}).to_string())
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/~example-owner")
+                    .form_urlencoded_tuple("ws.op", "beginWebAuthnRegistration");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(options.to_string());
+            })
             .await,
         server
-            .mock("GET", "/~example-owner")
-            .with_body(serde_json::json!({"name": "example-owner", "self_link": me}).to_string())
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/~example-owner")
+                    .form_urlencoded_tuple("ws.op", "completeWebAuthnRegistration")
+                    .form_urlencoded_tuple("name", "Backup key");
+                then.status(201)
+                    .header("location", format!("{me}/+authenticator/42"));
+            })
             .await,
         server
-            .mock("POST", "/~example-owner")
-            .match_body(op("beginWebAuthnRegistration"))
-            .with_body(options.to_string())
-            .create_async()
-            .await,
-        server
-            .mock("POST", "/~example-owner")
-            .match_body(mockito::Matcher::AllOf(vec![
-                op("completeWebAuthnRegistration"),
-                mockito::Matcher::Regex("name=Backup\\+key".into()),
-            ]))
-            .with_status(201)
-            .with_header("location", &format!("{me}/+authenticator/42"))
-            .create_async()
-            .await,
-        server
-            .mock("GET", "/~example-owner/+authenticator/42")
-            .with_status(status)
-            .with_body(read_back)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/~example-owner/+authenticator/42");
+                then.status(status).body(read_back);
+            })
             .await,
     ]
 }
 
 #[tokio::test]
 async fn register_prints_the_registered_key_as_launchpad_returned_it() {
-    let mut server = isolated_mock_server().await;
+    let server = MockServer::start_async().await;
     let entry = registered_key(42, "Backup key", false);
-    let mocks = mock_registration(&mut server, 200, &entry.to_string()).await;
+    let mocks = mock_registration(&server, 200, &entry.to_string()).await;
     let key = lpcli::hardware_tokens::register_hardware_key_raw(
         &mock_read_client(&server, true),
         "Backup key",
@@ -480,9 +476,9 @@ async fn register_prints_the_registered_key_as_launchpad_returned_it() {
 
 #[tokio::test]
 async fn register_read_back_failure_is_partial_with_exit_code_7() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
-    let mocks = mock_registration(&mut server, 503, "Service unavailable").await;
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
+    let mocks = mock_registration(&server, 503, "Service unavailable").await;
     let err = lpcli::hardware_tokens::register_hardware_key_raw(
         &mock_read_client(&server, true),
         "Backup key",
@@ -526,31 +522,30 @@ fn issue_request(key: &RegisteredAuthenticator) -> IssueGrantRequest {
 /// Issue a grant from a mocked Launchpad, whose response holds the grant's
 /// token key and secret.
 async fn issued_grant() -> HardwareTokenGrant {
-    let mut server = isolated_mock_server().await;
-    let me = format!("{}/~example-owner", server.url());
-    let _root = server
-        .mock("GET", "/")
-        .with_body(serde_json::json!({"me_link": me}).to_string())
-        .create_async()
-        .await;
-    let _person = server
-        .mock("GET", "/~example-owner")
-        .with_body(serde_json::json!({"name": "example-owner", "self_link": me}).to_string())
-        .create_async()
-        .await;
+    let server = MockServer::start_async().await;
+    let me = format!("{}/~example-owner", server.base_url());
+    let _root = mock_get_json(&server, "/", &serde_json::json!({"me_link": me})).await;
+    let _person = mock_get_json(
+        &server,
+        "/~example-owner",
+        &serde_json::json!({"name": "example-owner", "self_link": me}),
+    )
+    .await;
     let issue = server
-        .mock("POST", "/~example-owner")
-        .match_body(mockito::Matcher::Regex(
-            "ws.op=issueHardwareBoundOAuthToken".into(),
-        ))
-        .with_body(
-            serde_json::json!({
-                "oauth_token": SECRETS[0],
-                "oauth_token_secret": SECRETS[1],
-            })
-            .to_string(),
-        )
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/~example-owner")
+                .form_urlencoded_tuple("ws.op", "issueHardwareBoundOAuthToken");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::json!({
+                        "oauth_token": SECRETS[0],
+                        "oauth_token_secret": SECRETS[1],
+                    })
+                    .to_string(),
+                );
+        })
         .await;
     let key: RegisteredAuthenticator =
         serde_json::from_value(registered_key(7, "Primary", false)).unwrap();

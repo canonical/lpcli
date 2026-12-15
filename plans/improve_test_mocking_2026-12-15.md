@@ -1,7 +1,7 @@
 # Plan: Complete `httpmock` Migration and Recorded-Fixture Replay
 
 - **Date:** 2026-12-15
-- **Status:** In progress — Phases 1–3 complete (2026-12-15); Phases 4–5 pending.
+- **Status:** In progress — Phases 1–4 complete (2026-12-15); Phase 5 pending.
 - **Issue:** [#77 — Improve test mocking frameworks](https://github.com/canonical/lpcli/issues/77)
 - **Prior work:** PR [#88](https://github.com/canonical/lpcli/pull/88) (merged 2026-11-26) added `httpmock 0.9.0` (`default-features = false`), created `tests/support/mod.rs`, recorded 3 fixtures under `tests/fixtures/raw_read_domains/`, and migrated `tests/raw_read_domains.rs`.
 - **Baseline:** lpcli 0.6.1
@@ -174,7 +174,7 @@ Each phase is sized for an independent, bisectable PR that passes the full CI ma
 4. Migrate `src/hardware_tokens.rs` (36) — translating the 3 `with_body_from_request` mocks to `then.respond_with(...)`, the 2 regex path mocks to `.path_matches(...)`, cookie headers to `.header(...)`/`.header_missing("cookie")`, and sequential mocks to `.up_to_n_times(...)`.
 5. Verify zero `mockito` references remain under `src/` (excluding `src/bin/lpcli/`) and run full library checks in both feature modes.
 
-### Phase 4: Migrate CLI Unit & Snapshot Tests (`src/bin/lpcli/`)
+### Phase 4: Migrate CLI Unit & Snapshot Tests (`src/bin/lpcli/`) *(Complete — 2026-12-15)*
 1. Consolidate shared CLI mock helpers (in `src/bin/lpcli/tests.rs` or `src/bin/lpcli/tests/mock_support.rs`):
    - Switch `mock_read_client` from `&mockito::Server` to `&httpmock::MockServer` (both `#[cfg(feature = "authentication")]` and `#[cfg(not(feature = "authentication"))]`).
    - Remove `isolated_mock_server()`.

@@ -7,29 +7,17 @@ use super::*;
 
 use std::path::Path;
 
+use super::mock_support::{LP, mock_get_json_when, rebase};
 use crate::output::tests::{assert_plain_invariants, assert_tsv_invariants};
+#[cfg(feature = "authentication")]
+use httpmock::Method::{DELETE, PATCH, POST};
+use httpmock::{Method::GET, MockServer};
 use lpcli::error::LpError;
-use mockito::Matcher;
 use serde_json::{Value, json};
-
-const LP: &str = "https://api.launchpad.net/devel";
 
 // ---------------------------------------------------------------------------
 // Shared fixture and snapshot helpers
 // ---------------------------------------------------------------------------
-
-fn rebase(value: Value, base: &str) -> Value {
-    match value {
-        Value::String(text) => Value::String(text.replace(LP, base)),
-        Value::Array(values) => values.into_iter().map(|v| rebase(v, base)).collect(),
-        Value::Object(map) => map
-            .into_iter()
-            .map(|(k, v)| (k, rebase(v, base)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-        other => other,
-    }
-}
 
 fn collection(entries: Vec<Value>) -> Value {
     json!({"total_size": entries.len(), "start": 0, "entries": entries})
@@ -46,25 +34,6 @@ fn entry(kind: &str, path: &str, fields: Value) -> Value {
         value[k] = v.clone();
     }
     value
-}
-
-fn op(name: &str) -> Matcher {
-    Matcher::UrlEncoded("ws.op".into(), name.into())
-}
-
-async fn mock_get(
-    server: &mut mockito::Server,
-    path: &str,
-    query: Matcher,
-    body: &Value,
-) -> mockito::Mock {
-    server
-        .mock("GET", path)
-        .match_query(query)
-        .with_header("content-type", "application/json")
-        .with_body(body.to_string())
-        .create_async()
-        .await
 }
 
 fn render(report: &Report, mode: OutputMode) -> String {
@@ -326,8 +295,8 @@ fn binary_json(name: &str, arch: &str) -> Value {
 
 #[tokio::test]
 async fn queue_tsv_plain_rich_and_partial_snapshots() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let client = mock_read_client(&server, true);
     let archive = resolve_queue_archive(&client, "ubuntu", None, None).unwrap();
 
@@ -341,14 +310,14 @@ async fn queue_tsv_plain_rich_and_partial_snapshots() {
         ],
         "next_collection_link": format!("{base}/ubuntu/noble?ws.op=getPackageUploads&ws.size=2&ws.start=2"),
     });
-    let _search_mock = mock_get(
-        &mut server,
+    let _search_mock = mock_get_json_when(
+        &server,
         "/ubuntu/noble",
-        Matcher::AllOf(vec![
-            op("getPackageUploads"),
-            Matcher::UrlEncoded("status".into(), "New".into()),
-            Matcher::UrlEncoded("ws.size".into(), "2".into()),
-        ]),
+        |when| {
+            when.query_param("ws.op", "getPackageUploads")
+                .query_param("status", "New")
+                .query_param("ws.size", "2")
+        },
         &search_page_raw,
     )
     .await;
@@ -376,20 +345,20 @@ async fn queue_tsv_plain_rich_and_partial_snapshots() {
         upload_json(3, "curl", "8.5.0-2ubuntu10", "amd64", "Rejected"),
         &base,
     );
-    let _info_uploads = mock_get(
-        &mut server,
+    let _info_uploads = mock_get_json_when(
+        &server,
         "/ubuntu/noble",
-        Matcher::AllOf(vec![
-            op("getPackageUploads"),
-            Matcher::UrlEncoded("status".into(), "Rejected".into()),
-        ]),
+        |when| {
+            when.query_param("ws.op", "getPackageUploads")
+                .query_param("status", "Rejected")
+        },
         &collection(vec![rejected_upload]),
     )
     .await;
-    let _info_logs = mock_get(
-        &mut server,
+    let _info_logs = mock_get_json_when(
+        &server,
         "/ubuntu/noble/+upload/3/logs",
-        Matcher::Missing,
+        |when| when.query_param_count(".*", ".*", 0),
         &collection(vec![json!({
             "self_link": format!("{base}/ubuntu/noble/+upload/3/logs/1"),
             "old_status": "New",
@@ -399,10 +368,10 @@ async fn queue_tsv_plain_rich_and_partial_snapshots() {
         })]),
     )
     .await;
-    let _info_bins = mock_get(
-        &mut server,
+    let _info_bins = mock_get_json_when(
+        &server,
         "/ubuntu/noble/+upload/3",
-        op("getBinaryProperties"),
+        |when| when.query_param("ws.op", "getBinaryProperties"),
         &json!([
             binary_json("curl", "amd64"),
             binary_json("libcurl4t64", "amd64"),
@@ -434,22 +403,22 @@ async fn queue_tsv_plain_rich_and_partial_snapshots() {
         upload_json(1, "curl", "8.5.0-2ubuntu10", "source", "New"),
         &base,
     );
-    let _dl_lookup = mock_get(
-        &mut server,
+    let _dl_lookup = mock_get_json_when(
+        &server,
         "/ubuntu/noble",
-        Matcher::AllOf(vec![
-            op("getPackageUploads"),
-            Matcher::UrlEncoded("name".into(), "curl".into()),
-            Matcher::UrlEncoded("status".into(), "New".into()),
-            Matcher::UrlEncoded("exact_match".into(), "true".into()),
-        ]),
+        |when| {
+            when.query_param("ws.op", "getPackageUploads")
+                .query_param("name", "curl")
+                .query_param("status", "New")
+                .query_param("exact_match", "true")
+        },
         &collection(vec![new_src_upload]),
     )
     .await;
-    let _dl_urls = mock_get(
-        &mut server,
+    let _dl_urls = mock_get_json_when(
+        &server,
         "/ubuntu/noble/+upload/1",
-        op("sourceFileUrls"),
+        |when| when.query_param("ws.op", "sourceFileUrls"),
         &json!([
             format!("{base}/files/curl_8.5.0-2ubuntu10.dsc"),
             format!("{base}/files/curl_8.5.0.orig.tar.gz"),
@@ -457,16 +426,16 @@ async fn queue_tsv_plain_rich_and_partial_snapshots() {
     )
     .await;
     let _dl_dsc = server
-        .mock("GET", "/files/curl_8.5.0-2ubuntu10.dsc")
-        .with_status(200)
-        .with_body("dsc-bytes")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/files/curl_8.5.0-2ubuntu10.dsc");
+            then.status(200).body("dsc-bytes");
+        })
         .await;
-    let _dl_orig = server
-        .mock("GET", "/files/curl_8.5.0.orig.tar.gz")
-        .with_status(200)
-        .with_body("tarball-bytes")
-        .create_async()
+    let dl_orig = server
+        .mock_async(|when, then| {
+            when.method(GET).path("/files/curl_8.5.0.orig.tar.gz");
+            then.status(200).body("tarball-bytes");
+        })
         .await;
 
     let target = queue_download_target(
@@ -517,12 +486,12 @@ async fn queue_tsv_plain_rich_and_partial_snapshots() {
     insta::assert_snapshot!("queue_download_rich", ok_rich);
 
     // Partial failure when second file returns 404
-    drop(_dl_orig);
-    let _dl_orig_404 = server
-        .mock("GET", "/files/curl_8.5.0.orig.tar.gz")
-        .with_status(404)
-        .with_body("Not found")
-        .create_async()
+    dl_orig.delete_async().await;
+    let dl_orig_404 = server
+        .mock_async(|when, then| {
+            when.method(GET).path("/files/curl_8.5.0.orig.tar.gz");
+            then.status(404).body("Not found");
+        })
         .await;
     let partial_dir = tempfile::tempdir().unwrap();
     let partial_out_dir = partial_dir.path().join("out");
@@ -533,6 +502,7 @@ async fn queue_tsv_plain_rich_and_partial_snapshots() {
         target,
         output_dir: partial_out_dir,
     };
+    dl_orig_404.assert_async().await;
     let partial_report = partial_download.report();
     let partial_plain = redact_text(
         render(&partial_report, OutputMode::Plain),
@@ -563,27 +533,28 @@ async fn queue_tsv_plain_rich_and_partial_snapshots() {
             upload_json(4, "curl", "8.5.0-2ubuntu10", "source", "Rejected"),
             &base,
         );
-        let _unapproved_lookup = mock_get(
-            &mut server,
+        let _unapproved_lookup = mock_get_json_when(
+            &server,
             "/ubuntu/noble",
-            Matcher::AllOf(vec![
-                op("getPackageUploads"),
-                Matcher::UrlEncoded("status".into(), "Unapproved".into()),
-            ]),
+            |when| {
+                when.query_param("ws.op", "getPackageUploads")
+                    .query_param("status", "Unapproved")
+            },
             &collection(vec![unapproved]),
         )
         .await;
         let _accept_post = server
-            .mock("POST", "/ubuntu/noble/+upload/4")
-            .match_body(op("acceptFromQueue"))
-            .with_status(200)
-            .with_body("null")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/ubuntu/noble/+upload/4")
+                    .form_urlencoded_tuple("ws.op", "acceptFromQueue");
+                then.status(200).body("null");
+            })
             .await;
-        let _accept_refresh = mock_get(
-            &mut server,
+        let accept_refresh = mock_get_json_when(
+            &server,
             "/ubuntu/noble/+upload/4",
-            Matcher::Missing,
+            |when| when.query_param_count(".*", ".*", 0),
             &accepted,
         )
         .await;
@@ -607,18 +578,19 @@ async fn queue_tsv_plain_rich_and_partial_snapshots() {
         snap_plain("queue_accept_plain", &accept_report);
         snap_rich("queue_accept_rich", &accept_report);
 
-        drop(_accept_refresh);
+        accept_refresh.delete_async().await;
         let _reject_post = server
-            .mock("POST", "/ubuntu/noble/+upload/4")
-            .match_body(op("rejectFromQueue"))
-            .with_status(200)
-            .with_body("null")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/ubuntu/noble/+upload/4")
+                    .form_urlencoded_tuple("ws.op", "rejectFromQueue");
+                then.status(200).body("null");
+            })
             .await;
-        let _reject_refresh = mock_get(
-            &mut server,
+        let _reject_refresh = mock_get_json_when(
+            &server,
             "/ubuntu/noble/+upload/4",
-            Matcher::Missing,
+            |when| when.query_param_count(".*", ".*", 0),
             &rejected,
         )
         .await;
@@ -695,7 +667,7 @@ fn source_json(name: &str, version: &str, id: u64) -> Value {
     )
 }
 
-async fn run_read_domain(server: &mockito::Server, args: &[&str]) -> Report {
+async fn run_read_domain(server: &MockServer, args: &[&str]) -> Report {
     let mut argv = vec!["lpcli"];
     argv.extend(args);
     let cli = Cli::try_parse_from(&argv).unwrap();
@@ -716,8 +688,8 @@ async fn run_read_domain(server: &mockito::Server, args: &[&str]) -> Report {
 
 #[tokio::test]
 async fn read_domains_tsv_plain_and_rich_snapshots() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
 
     // Person mocks
     let people_body = rebase(
@@ -765,24 +737,48 @@ async fn read_domains_tsv_plain_and_rich_snapshots() {
         collection(vec![person_json("jdoe-team", "Jane's Team", true)]),
         &base,
     );
-    let _p1 = mock_get(
-        &mut server,
+    let _p1 = mock_get_json_when(
+        &server,
         "/~jdoe",
-        Matcher::Missing,
+        |when| when.query_param_count(".*", ".*", 0),
         &rebase(person_json("jdoe", "Jane Doe", false), &base),
     )
     .await;
-    let _p2 = mock_get(&mut server, "/people", op("find"), &people_body).await;
-    let _p3 = mock_get(
-        &mut server,
+    let _p2 = mock_get_json_when(
+        &server,
+        "/people",
+        |when| when.query_param("ws.op", "find"),
+        &people_body,
+    )
+    .await;
+    let _p3 = mock_get_json_when(
+        &server,
         "/~ubuntu-dev/members_details",
-        Matcher::Missing,
+        |when| when.query_param_count(".*", ".*", 0),
         &members_body,
     )
     .await;
-    let _p4 = mock_get(&mut server, "/bugs", op("searchTasks"), &bugs_body).await;
-    let _p5 = mock_get(&mut server, "/~jdoe/ppas", Matcher::Missing, &ppas_body).await;
-    let _p6 = mock_get(&mut server, "/~jdoe", op("getOwnedTeams"), &teams_body).await;
+    let _p4 = mock_get_json_when(
+        &server,
+        "/bugs",
+        |when| when.query_param("ws.op", "searchTasks"),
+        &bugs_body,
+    )
+    .await;
+    let _p5 = mock_get_json_when(
+        &server,
+        "/~jdoe/ppas",
+        |when| when.query_param_count(".*", ".*", 0),
+        &ppas_body,
+    )
+    .await;
+    let _p6 = mock_get_json_when(
+        &server,
+        "/~jdoe",
+        |when| when.query_param("ws.op", "getOwnedTeams"),
+        &teams_body,
+    )
+    .await;
 
     // Package mocks
     let sources_body = rebase(collection(vec![source_json("hello", "2.10-3", 1)]), &base);
@@ -790,17 +786,17 @@ async fn read_domains_tsv_plain_and_rich_snapshots() {
         collection(vec![source_json("hello", "2.10-3ppa1", 2)]),
         &base,
     );
-    let _pk1 = mock_get(
-        &mut server,
+    let _pk1 = mock_get_json_when(
+        &server,
         "/ubuntu/+archive/primary",
-        op("getPublishedSources"),
+        |when| when.query_param("ws.op", "getPublishedSources"),
         &sources_body,
     )
     .await;
-    let _pk2 = mock_get(
-        &mut server,
+    let _pk2 = mock_get_json_when(
+        &server,
         "/~jdoe/+archive/ubuntu/ppa",
-        op("getPublishedSources"),
+        |when| when.query_param("ws.op", "getPublishedSources"),
         &ppa_sources_body,
     )
     .await;
@@ -843,32 +839,38 @@ async fn read_domains_tsv_plain_and_rich_snapshots() {
         )]),
         &base,
     );
-    let _pj1 = mock_get(&mut server, "/launchpad", Matcher::Missing, &project_body).await;
-    let _pj2 = mock_get(
-        &mut server,
+    let _pj1 = mock_get_json_when(
+        &server,
+        "/launchpad",
+        |when| when.query_param_count(".*", ".*", 0),
+        &project_body,
+    )
+    .await;
+    let _pj2 = mock_get_json_when(
+        &server,
         "/projects",
-        op("search"),
+        |when| when.query_param("ws.op", "search"),
         &rebase(collection(vec![project_body.clone()]), &base),
     )
     .await;
-    let _pj3 = mock_get(
-        &mut server,
+    let _pj3 = mock_get_json_when(
+        &server,
         "/launchpad/active_milestones",
-        Matcher::Missing,
+        |when| when.query_param_count(".*", ".*", 0),
         &active_ms_body,
     )
     .await;
-    let _pj4 = mock_get(
-        &mut server,
+    let _pj4 = mock_get_json_when(
+        &server,
         "/launchpad/series",
-        Matcher::Missing,
+        |when| when.query_param_count(".*", ".*", 0),
         &proj_series_body,
     )
     .await;
-    let _pj5 = mock_get(
-        &mut server,
+    let _pj5 = mock_get_json_when(
+        &server,
         "/launchpad/trunk/releases",
-        Matcher::Missing,
+        |when| when.query_param_count(".*", ".*", 0),
         &releases_body,
     )
     .await;
@@ -894,24 +896,24 @@ async fn read_domains_tsv_plain_and_rich_snapshots() {
             "description": "Other issue.",
         }),
     );
-    let _c1 = mock_get(
-        &mut server,
+    let _c1 = mock_get_json_when(
+        &server,
         "/bugs/cve/2024-1234",
-        Matcher::Missing,
+        |when| when.query_param_count(".*", ".*", 0),
         &rebase(cve_one.clone(), &base),
     )
     .await;
-    let _c2 = mock_get(
-        &mut server,
+    let _c2 = mock_get_json_when(
+        &server,
         "/bugs/cve",
-        op("advancedSearch"),
+        |when| when.query_param("ws.op", "advancedSearch"),
         &rebase(collection(vec![cve_one.clone(), cve_two]), &base),
     )
     .await;
-    let _c3 = mock_get(
-        &mut server,
+    let _c3 = mock_get_json_when(
+        &server,
         "/bugs/1/cves",
-        Matcher::Missing,
+        |when| when.query_param_count(".*", ".*", 0),
         &rebase(collection(vec![cve_one]), &base),
     )
     .await;
@@ -943,24 +945,24 @@ async fn read_domains_tsv_plain_and_rich_snapshots() {
             "definition_status": "Approved",
         }),
     );
-    let _s1 = mock_get(
-        &mut server,
+    let _s1 = mock_get_json_when(
+        &server,
         "/launchpad/+spec/a-spec",
-        Matcher::Missing,
+        |when| when.query_param_count(".*", ".*", 0),
         &rebase(spec_one.clone(), &base),
     )
     .await;
-    let _s2 = mock_get(
-        &mut server,
+    let _s2 = mock_get_json_when(
+        &server,
         "/launchpad/valid_specifications",
-        Matcher::Missing,
+        |when| when.query_param_count(".*", ".*", 0),
         &rebase(collection(vec![spec_one.clone()]), &base),
     )
     .await;
-    let _s3 = mock_get(
-        &mut server,
+    let _s3 = mock_get_json_when(
+        &server,
         "/launchpad/all_specifications",
-        Matcher::Missing,
+        |when| when.query_param_count(".*", ".*", 0),
         &rebase(collection(vec![spec_one, spec_old]), &base),
     )
     .await;
@@ -1008,24 +1010,24 @@ async fn read_domains_tsv_plain_and_rich_snapshots() {
         ]),
         &base,
     );
-    let _q1 = mock_get(
-        &mut server,
+    let _q1 = mock_get_json_when(
+        &server,
         "/questions",
-        op("getByID"),
+        |when| when.query_param("ws.op", "getByID"),
         &rebase(q_one.clone(), &base),
     )
     .await;
-    let _q2 = mock_get(
-        &mut server,
+    let _q2 = mock_get_json_when(
+        &server,
         "/ubuntu",
-        op("searchQuestions"),
+        |when| when.query_param("ws.op", "searchQuestions"),
         &rebase(collection(vec![q_one, q_two]), &base),
     )
     .await;
-    let _q3 = mock_get(
-        &mut server,
+    let _q3 = mock_get_json_when(
+        &server,
         "/ubuntu/+question/7/messages",
-        Matcher::Missing,
+        |when| when.query_param_count(".*", ".*", 0),
         &q_msgs,
     )
     .await;
@@ -1056,17 +1058,17 @@ async fn read_domains_tsv_plain_and_rich_snapshots() {
         )]),
         &base,
     );
-    let _t1 = mock_get(
-        &mut server,
+    let _t1 = mock_get_json_when(
+        &server,
         "/ubuntu/noble",
-        op("getTranslationImportQueueEntries"),
+        |when| when.query_param("ws.op", "getTranslationImportQueueEntries"),
         &tr_queue,
     )
     .await;
-    let _t2 = mock_get(
-        &mut server,
+    let _t2 = mock_get_json_when(
+        &server,
         "/ubuntu/noble",
-        op("getTranslationTemplates"),
+        |when| when.query_param("ws.op", "getTranslationTemplates"),
         &tr_templates,
     )
     .await;
@@ -1211,21 +1213,21 @@ async fn read_domains_tsv_plain_and_rich_snapshots() {
 
 #[tokio::test]
 async fn package_download_rich_and_partial_snapshots() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let client = mock_read_client(&server, false);
     let pub_json = rebase(source_json("hello", "2.10-3", 1), &base);
-    let _search = mock_get(
-        &mut server,
+    let _search = mock_get_json_when(
+        &server,
         "/ubuntu/+archive/primary",
-        op("getPublishedSources"),
+        |when| when.query_param("ws.op", "getPublishedSources"),
         &collection(vec![pub_json]),
     )
     .await;
-    let _urls = mock_get(
-        &mut server,
+    let _urls = mock_get_json_when(
+        &server,
         "/ubuntu/+archive/primary/+sourcepub/1",
-        op("sourceFileUrls"),
+        |when| when.query_param("ws.op", "sourceFileUrls"),
         &json!([
             format!("{base}/+files/hello_2.10-3.dsc"),
             format!("{base}/+files/hello_2.10.orig.tar.gz"),
@@ -1233,16 +1235,16 @@ async fn package_download_rich_and_partial_snapshots() {
     )
     .await;
     let _f1 = server
-        .mock("GET", "/+files/hello_2.10-3.dsc")
-        .with_status(200)
-        .with_body("dsc")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/+files/hello_2.10-3.dsc");
+            then.status(200).body("dsc");
+        })
         .await;
-    let _f2 = server
-        .mock("GET", "/+files/hello_2.10.orig.tar.gz")
-        .with_status(200)
-        .with_body("orig")
-        .create_async()
+    let f2 = server
+        .mock_async(|when, then| {
+            when.method(GET).path("/+files/hello_2.10.orig.tar.gz");
+            then.status(200).body("orig");
+        })
         .await;
 
     let ok_dir = tempfile::tempdir().unwrap();
@@ -1263,12 +1265,12 @@ async fn package_download_rich_and_partial_snapshots() {
     );
     insta::assert_snapshot!("package_download_success_rich", ok_rich);
 
-    drop(_f2);
-    let _f2_404 = server
-        .mock("GET", "/+files/hello_2.10.orig.tar.gz")
-        .with_status(404)
-        .with_body("Missing")
-        .create_async()
+    f2.delete_async().await;
+    let f2_404 = server
+        .mock_async(|when, then| {
+            when.method(GET).path("/+files/hello_2.10.orig.tar.gz");
+            then.status(404).body("Missing");
+        })
         .await;
     let partial_dir = tempfile::tempdir().unwrap();
     let req_partial = SourceDownloadRequest {
@@ -1281,6 +1283,7 @@ async fn package_download_rich_and_partial_snapshots() {
     let partial_dl = package_download(&client, &req_partial, |_| Ok(()))
         .await
         .unwrap();
+    f2_404.assert_async().await;
     let partial_report = package_download_report(&partial_dl);
     let partial_plain = redact_text(
         render(&partial_report, OutputMode::Plain),
@@ -1326,7 +1329,7 @@ fn bug_task_json(base: &str, series: Option<&str>, status: &str) -> Value {
 }
 
 #[cfg(feature = "authentication")]
-async fn run_bug_cmd(server: &mockito::Server, argv: &[&str]) -> BugOutcome {
+async fn run_bug_cmd(server: &MockServer, argv: &[&str]) -> BugOutcome {
     let cli = Cli::try_parse_from(argv).unwrap();
     validate_cli(&cli).unwrap();
     let Command::Bug(cmd) = cli.command else {
@@ -1361,8 +1364,8 @@ fn snap_bug_outcome(name_prefix: &str, outcome: &BugOutcome, base: &str) {
 async fn bug_mutation_and_partial_failure_snapshots() {
     // 1. add-comment
     {
-        let mut server = isolated_mock_server().await;
-        let base = server.url();
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
         let msg = json!({
             "self_link": format!("{base}/bugs/42/comments/3"),
             "subject": "Re: curl crashes",
@@ -1371,13 +1374,21 @@ async fn bug_mutation_and_partial_failure_snapshots() {
             "date_created": "2026-01-03T00:00:00+00:00",
         });
         let _post = server
-            .mock("POST", "/bugs/42")
-            .match_body(op("newMessage"))
-            .with_status(201)
-            .with_header("location", &format!("{base}/bugs/42/comments/3"))
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/bugs/42")
+                    .form_urlencoded_tuple("ws.op", "newMessage");
+                then.status(201)
+                    .header("location", format!("{base}/bugs/42/comments/3"));
+            })
             .await;
-        let _read = mock_get(&mut server, "/bugs/42/comments/3", Matcher::Missing, &msg).await;
+        let _read = mock_get_json_when(
+            &server,
+            "/bugs/42/comments/3",
+            |when| when.query_param_count(".*", ".*", 0),
+            &msg,
+        )
+        .await;
         let outcome = run_bug_cmd(
             &server,
             &["lpcli", "bug", "add-comment", "-b", "42", "-m", "Thanks!"],
@@ -1388,28 +1399,33 @@ async fn bug_mutation_and_partial_failure_snapshots() {
 
     // 2. set-status (success) and set-status (partial)
     {
-        let mut server = isolated_mock_server().await;
-        let base = server.url();
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
         let t_base = bug_task_json(&base, None, "New");
         let t_noble = bug_task_json(&base, Some("noble"), "New");
-        let _tasks = mock_get(
-            &mut server,
+        let _tasks = mock_get_json_when(
+            &server,
             "/bugs/42/bug_tasks",
-            Matcher::Missing,
+            |when| when.query_param_count(".*", ".*", 0),
             &collection(vec![t_base, t_noble]),
         )
         .await;
         let _p_base = server
-            .mock("PATCH", "/ubuntu/+source/curl/+bug/42")
-            .with_status(200)
-            .with_body(bug_task_json(&base, None, "Triaged").to_string())
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(PATCH).path("/ubuntu/+source/curl/+bug/42");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(bug_task_json(&base, None, "Triaged").to_string());
+            })
             .await;
-        let _p_noble = server
-            .mock("PATCH", "/ubuntu/noble/+source/curl/+bug/42")
-            .with_status(200)
-            .with_body(bug_task_json(&base, Some("noble"), "Triaged").to_string())
-            .create_async()
+        let p_noble = server
+            .mock_async(|when, then| {
+                when.method(PATCH)
+                    .path("/ubuntu/noble/+source/curl/+bug/42");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(bug_task_json(&base, Some("noble"), "Triaged").to_string());
+            })
             .await;
 
         let ok = run_bug_cmd(
@@ -1431,12 +1447,14 @@ async fn bug_mutation_and_partial_failure_snapshots() {
         .await;
         snap_bug_outcome("bug_set_status", &ok, &base);
 
-        drop(_p_noble);
-        let _p_noble_err = server
-            .mock("PATCH", "/ubuntu/noble/+source/curl/+bug/42")
-            .with_status(403)
-            .with_body("not allowed oauth_token=abc123")
-            .create_async()
+        p_noble.assert_async().await;
+        p_noble.delete_async().await;
+        let p_noble_err = server
+            .mock_async(|when, then| {
+                when.method(PATCH)
+                    .path("/ubuntu/noble/+source/curl/+bug/42");
+                then.status(403).body("not allowed oauth_token=abc123");
+            })
             .await;
         let partial = run_bug_cmd(
             &server,
@@ -1453,42 +1471,39 @@ async fn bug_mutation_and_partial_failure_snapshots() {
             ],
         )
         .await;
+        p_noble_err.assert_async().await;
         assert_eq!(partial.error.as_ref().unwrap().exit_code(), 7);
         snap_bug_outcome("bug_set_status_partial", &partial, &base);
     }
 
     // 3. add-task (partial)
     {
-        let mut server = isolated_mock_server().await;
-        let base = server.url();
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
         let noble = bug_task_json(&base, Some("noble"), "New");
         let _p1 = server
-            .mock("POST", "/bugs/42")
-            .match_body(Matcher::UrlEncoded(
-                "target".into(),
-                format!("{base}/ubuntu/noble/+source/curl"),
-            ))
-            .with_status(201)
-            .with_header(
-                "location",
-                &format!("{base}/ubuntu/noble/+source/curl/+bug/42"),
-            )
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/bugs/42")
+                    .form_urlencoded_tuple("target", format!("{base}/ubuntu/noble/+source/curl"));
+                then.status(201).header(
+                    "location",
+                    format!("{base}/ubuntu/noble/+source/curl/+bug/42"),
+                );
+            })
             .await;
         let _p2 = server
-            .mock("POST", "/bugs/42")
-            .match_body(Matcher::UrlEncoded(
-                "target".into(),
-                format!("{base}/ubuntu/jammy/+source/curl"),
-            ))
-            .with_status(400)
-            .with_body("Already requested for Jammy")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/bugs/42")
+                    .form_urlencoded_tuple("target", format!("{base}/ubuntu/jammy/+source/curl"));
+                then.status(400).body("Already requested for Jammy");
+            })
             .await;
-        let _g = mock_get(
-            &mut server,
+        let _g = mock_get_json_when(
+            &server,
             "/ubuntu/noble/+source/curl/+bug/42",
-            Matcher::Missing,
+            |when| when.query_param_count(".*", ".*", 0),
             &noble,
         )
         .await;
@@ -1513,12 +1528,12 @@ async fn bug_mutation_and_partial_failure_snapshots() {
 
     // 4. delete-task (partial)
     {
-        let mut server = isolated_mock_server().await;
-        let base = server.url();
-        let _tasks = mock_get(
-            &mut server,
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
+        let _tasks = mock_get_json_when(
+            &server,
             "/bugs/42/bug_tasks",
-            Matcher::Missing,
+            |when| when.query_param_count(".*", ".*", 0),
             &collection(vec![
                 bug_task_json(&base, None, "New"),
                 bug_task_json(&base, Some("noble"), "New"),
@@ -1526,14 +1541,17 @@ async fn bug_mutation_and_partial_failure_snapshots() {
         )
         .await;
         let _d1 = server
-            .mock("DELETE", "/ubuntu/+source/curl/+bug/42")
-            .with_status(200)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(DELETE).path("/ubuntu/+source/curl/+bug/42");
+                then.status(200);
+            })
             .await;
         let _d2 = server
-            .mock("DELETE", "/ubuntu/noble/+source/curl/+bug/42")
-            .with_status(403)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(DELETE)
+                    .path("/ubuntu/noble/+source/curl/+bug/42");
+                then.status(403);
+            })
             .await;
         let outcome = run_bug_cmd(
             &server,

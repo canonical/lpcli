@@ -6,9 +6,13 @@
 //! `--quiet`. Snapshots redact mock-server URLs, Launchpad timestamps, and
 //! issued token secrets.
 
+use super::mock_support::{LP, mock_get_json, mock_get_json_when, mock_never};
 #[allow(unused_imports)]
 use super::*;
 use crate::output::tests::{assert_plain_invariants, assert_tsv_invariants};
+#[cfg(feature = "authentication")]
+use httpmock::Method::{DELETE, POST};
+use httpmock::{Method::GET, MockServer};
 use serde_json::{Value, json};
 
 const MODES: [OutputMode; 4] = [
@@ -18,7 +22,6 @@ const MODES: [OutputMode; 4] = [
     OutputMode::Tsv,
 ];
 
-const LP: &str = "https://api.launchpad.net/devel";
 const TIMESTAMP: &str = "2026-01-02T03:04:05.678901+00:00";
 /// A completed build's `datebuilt`, deliberately not a `date_*` key so the
 /// snapshot keeps the value that `--limit` is meant to show.
@@ -480,22 +483,18 @@ fn field_selection_validates_for_json_reads() {
 
 #[tokio::test]
 async fn webhook_list_prints_launchpad_collection() {
-    let mut server = mockito::Server::new_async().await;
+    let server = MockServer::start_async().await;
     let body = collection(vec![
         webhook_json(LP, 1, true, json!(["git:push:0.1", "merge-proposal:0.1"])),
         webhook_json(LP, 2, false, json!(null)),
     ]);
-    let list = server
-        .mock("GET", "/launchpad/webhooks")
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let list = mock_get_json(&server, "/launchpad/webhooks", &body).await;
 
     let client = mock_read_client(&server, true);
     let result = webhook_result(&client, webhook(&["list", "--target", "launchpad"]))
         .await
         .unwrap();
-    assert_read("webhook_list", &result, &body, Some(2), &server.url());
+    assert_read("webhook_list", &result, &body, Some(2), &server.base_url());
 
     let report = read_report(&result, "webhook_list");
     let selected = Output::fixed(OutputMode::Json, false, 100)
@@ -514,29 +513,29 @@ async fn webhook_list_prints_launchpad_collection() {
 
 #[tokio::test]
 async fn webhook_deliveries_fetches_every_page_without_a_continuation_link() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let first = delivery_json(LP, 7, json!(true), json!(200), false);
     let second = delivery_json(LP, 8, json!(null), json!(null), true);
-    let page1 = server
-        .mock("GET", "/launchpad/+webhook/1/deliveries")
-        .with_body(
-            json!({
-                "total_size": 2,
-                "start": 0,
-                "entries": [first],
-                "next_collection_link": format!("{base}/launchpad/+webhook/1/deliveries?ws.size=1&ws.start=1"),
-            })
-            .to_string(),
-        )
-        .create_async()
-        .await;
-    let page2 = server
-        .mock("GET", "/launchpad/+webhook/1/deliveries")
-        .match_query(mockito::Matcher::UrlEncoded("ws.start".into(), "1".into()))
-        .with_body(json!({"start": 1, "entries": [second]}).to_string())
-        .create_async()
-        .await;
+    let page1 = mock_get_json_when(
+        &server,
+        "/launchpad/+webhook/1/deliveries",
+        |when| when.query_param_count(".*", ".*", 0),
+        &json!({
+            "total_size": 2,
+            "start": 0,
+            "entries": [first],
+            "next_collection_link": format!("{base}/launchpad/+webhook/1/deliveries?ws.size=1&ws.start=1"),
+        }),
+    )
+    .await;
+    let page2 = mock_get_json_when(
+        &server,
+        "/launchpad/+webhook/1/deliveries",
+        |when| when.query_param("ws.start", "1"),
+        &json!({"start": 1, "entries": [second]}),
+    )
+    .await;
 
     let client = mock_read_client(&server, true);
     let url = format!("{base}/launchpad/+webhook/1");
@@ -551,13 +550,9 @@ async fn webhook_deliveries_fetches_every_page_without_a_continuation_link() {
 
 #[tokio::test]
 async fn empty_lists_print_the_empty_message_and_an_empty_collection() {
-    let mut server = mockito::Server::new_async().await;
+    let server = MockServer::start_async().await;
     let body = collection(Vec::new());
-    let list = server
-        .mock("GET", "/launchpad/webhooks")
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let list = mock_get_json(&server, "/launchpad/webhooks", &body).await;
 
     let client = mock_read_client(&server, true);
     let result = webhook_result(&client, webhook(&["list", "--target", "launchpad"]))
@@ -584,8 +579,8 @@ async fn empty_lists_print_the_empty_message_and_an_empty_collection() {
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn webhook_create_prints_the_created_entry_and_quiet_prints_self_link() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let entry = webhook_json(
         &base,
         3,
@@ -593,25 +588,18 @@ async fn webhook_create_prints_the_created_entry_and_quiet_prints_self_link() {
         json!(["git:push:0.1", "merge-proposal:0.1"]),
     );
     let create = server
-        .mock("POST", "/launchpad")
-        .match_body(mockito::Matcher::AllOf(vec![
-            mockito::Matcher::UrlEncoded("ws.op".into(), "newWebhook".into()),
-            mockito::Matcher::UrlEncoded(
-                "delivery_url".into(),
-                "https://ci.example.com/hooks/3".into(),
-            ),
-            mockito::Matcher::UrlEncoded("active".into(), "false".into()),
-            mockito::Matcher::UrlEncoded("secret".into(), "hook-shared-secret".into()),
-        ]))
-        .with_status(201)
-        .with_header("Location", &format!("{base}/launchpad/+webhook/3"))
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/launchpad")
+                .form_urlencoded_tuple("ws.op", "newWebhook")
+                .form_urlencoded_tuple("delivery_url", "https://ci.example.com/hooks/3")
+                .form_urlencoded_tuple("active", "false")
+                .form_urlencoded_tuple("secret", "hook-shared-secret");
+            then.status(201)
+                .header("Location", format!("{base}/launchpad/+webhook/3"));
+        })
         .await;
-    let read_back = server
-        .mock("GET", "/launchpad/+webhook/3")
-        .with_body(entry.to_string())
-        .create_async()
-        .await;
+    let read_back = mock_get_json(&server, "/launchpad/+webhook/3", &entry).await;
 
     let client = mock_read_client(&server, true);
     let result = webhook_result(
@@ -646,24 +634,21 @@ async fn webhook_create_prints_the_created_entry_and_quiet_prints_self_link() {
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn webhook_ping_prints_the_delivery_entry() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let entry = delivery_json(&base, 9, json!(true), json!(200), false);
     let ping = server
-        .mock("POST", "/launchpad/+webhook/1")
-        .match_body(mockito::Matcher::UrlEncoded("ws.op".into(), "ping".into()))
-        .with_status(201)
-        .with_header(
-            "Location",
-            &format!("{base}/launchpad/+webhook/1/+delivery/9"),
-        )
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/launchpad/+webhook/1")
+                .form_urlencoded_tuple("ws.op", "ping");
+            then.status(201).header(
+                "Location",
+                format!("{base}/launchpad/+webhook/1/+delivery/9"),
+            );
+        })
         .await;
-    let read_back = server
-        .mock("GET", "/launchpad/+webhook/1/+delivery/9")
-        .with_body(entry.to_string())
-        .create_async()
-        .await;
+    let read_back = mock_get_json(&server, "/launchpad/+webhook/1/+delivery/9", &entry).await;
 
     let client = mock_read_client(&server, true);
     let url = format!("{base}/launchpad/+webhook/1");
@@ -679,12 +664,13 @@ async fn webhook_ping_prints_the_delivery_entry() {
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn webhook_delete_prints_an_lpcli_object_and_quiet_prints_nothing() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let delete = server
-        .mock("DELETE", "/launchpad/+webhook/1")
-        .with_status(200)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(DELETE).path("/launchpad/+webhook/1");
+            then.status(200);
+        })
         .await;
 
     let client = mock_read_client(&server, true);
@@ -703,13 +689,9 @@ async fn webhook_delete_prints_an_lpcli_object_and_quiet_prints_nothing() {
 
 #[tokio::test]
 async fn snap_show_prints_the_launchpad_entry() {
-    let mut server = mockito::Server::new_async().await;
+    let server = MockServer::start_async().await;
     let body = snap_json(LP, "my-snap", json!("my-snap"), false);
-    let show = server
-        .mock("GET", "/~jdoe/+snap/my-snap")
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let show = mock_get_json(&server, "/~jdoe/+snap/my-snap", &body).await;
 
     let client = mock_read_client(&server, false);
     let result = snap_result(
@@ -718,27 +700,28 @@ async fn snap_show_prints_the_launchpad_entry() {
     )
     .await
     .unwrap();
-    assert_read("snap_show", &result, &body, None, &server.url());
+    assert_read("snap_show", &result, &body, None, &server.base_url());
     show.assert_async().await;
 }
 
 #[tokio::test]
 async fn snap_find_prints_launchpad_collection() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let body = collection(vec![
         snap_json(LP, "my-snap", json!("my-snap"), false),
         snap_json(LP, "private-snap", json!(null), true),
     ]);
-    let find = server
-        .mock("GET", "/+snaps")
-        .match_query(mockito::Matcher::AllOf(vec![
-            mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
-            mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~jdoe")),
-        ]))
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let find = mock_get_json_when(
+        &server,
+        "/+snaps",
+        |when| {
+            when.query_param("ws.op", "findByOwner")
+                .query_param("owner", format!("{base}/~jdoe"))
+        },
+        &body,
+    )
+    .await;
 
     let client = mock_read_client(&server, false);
     let result = snap_result(&client, snap(&["find", "--owner", "jdoe"]))
@@ -750,16 +733,12 @@ async fn snap_find_prints_launchpad_collection() {
 
 #[tokio::test]
 async fn snap_builds_prints_launchpad_collection() {
-    let mut server = mockito::Server::new_async().await;
+    let server = MockServer::start_async().await;
     let body = collection(vec![
         snap_build_json(LP, 11, "amd64", 2510),
         snap_build_json(LP, 12, "arm64", 2505),
     ]);
-    let builds = server
-        .mock("GET", "/~jdoe/+snap/my-snap/pending_builds")
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let builds = mock_get_json(&server, "/~jdoe/+snap/my-snap/pending_builds", &body).await;
 
     let client = mock_read_client(&server, false);
     let result = snap_result(
@@ -768,14 +747,14 @@ async fn snap_builds_prints_launchpad_collection() {
     )
     .await
     .unwrap();
-    assert_read("snap_builds", &result, &body, Some(2), &server.url());
+    assert_read("snap_builds", &result, &body, Some(2), &server.base_url());
     builds.assert_async().await;
 }
 
 #[tokio::test]
 async fn snap_completed_builds_prints_launchpad_page() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let body = completed_page(
         &base,
         vec![
@@ -785,12 +764,13 @@ async fn snap_completed_builds_prints_launchpad_page() {
         2,
         40,
     );
-    let completed = server
-        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
-        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "2".into()))
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let completed = mock_get_json_when(
+        &server,
+        "/~jdoe/+snap/my-snap/completed_builds",
+        |when| when.query_param("ws.size", "2"),
+        &body,
+    )
+    .await;
 
     let client = mock_read_client(&server, false);
     let result = snap_result(
@@ -813,8 +793,8 @@ async fn snap_completed_builds_prints_launchpad_page() {
 
 #[tokio::test]
 async fn snap_completed_builds_without_history_prints_empty_list() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     // Launchpad answers 200 with an empty collection, not a 404.
     let body = json!({
         "entries": [],
@@ -822,12 +802,13 @@ async fn snap_completed_builds_without_history_prints_empty_list() {
         "start": 0,
         "total_size": 0,
     });
-    let completed = server
-        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
-        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "30".into()))
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let completed = mock_get_json_when(
+        &server,
+        "/~jdoe/+snap/my-snap/completed_builds",
+        |when| when.query_param("ws.size", "30"),
+        &body,
+    )
+    .await;
 
     let client = mock_read_client(&server, false);
     let result = snap_result(
@@ -850,28 +831,31 @@ async fn snap_completed_builds_without_history_prints_empty_list() {
 /// it once through the owner's recipe list and then continues.
 #[tokio::test]
 async fn snap_completed_builds_resolves_a_project_scoped_recipe() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let project_link = format!("{base}/~jdoe/my-project/+snap/my-snap");
     let owner_level = server
-        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
-        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()))
-        .with_status(404)
-        .with_body("Object: <Person jdoe>, name: 'my-snap'")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path("/~jdoe/+snap/my-snap/completed_builds")
+                .query_param("ws.size", "1");
+            then.status(404)
+                .body("Object: <Person jdoe>, name: 'my-snap'");
+        })
         .await;
     let mut recipe = snap_json(&base, "my-snap", json!("my-snap"), false);
     recipe["self_link"] = json!(project_link);
     recipe["web_link"] = json!("https://launchpad.net/~jdoe/my-project/+snap/my-snap");
-    let find = server
-        .mock("GET", "/+snaps")
-        .match_query(mockito::Matcher::AllOf(vec![
-            mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
-            mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~jdoe")),
-        ]))
-        .with_body(collection(vec![recipe]).to_string())
-        .create_async()
-        .await;
+    let find = mock_get_json_when(
+        &server,
+        "/+snaps",
+        |when| {
+            when.query_param("ws.op", "findByOwner")
+                .query_param("owner", format!("{base}/~jdoe"))
+        },
+        &collection(vec![recipe]),
+    )
+    .await;
     let body = completed_page(
         &base,
         vec![completed_build_json(
@@ -884,12 +868,13 @@ async fn snap_completed_builds_resolves_a_project_scoped_recipe() {
         1,
         1,
     );
-    let scoped = server
-        .mock("GET", "/~jdoe/my-project/+snap/my-snap/completed_builds")
-        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()))
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let scoped = mock_get_json_when(
+        &server,
+        "/~jdoe/my-project/+snap/my-snap/completed_builds",
+        |when| when.query_param("ws.size", "1"),
+        &body,
+    )
+    .await;
 
     let client = mock_read_client(&server, false);
     let result = snap_result(
@@ -921,21 +906,13 @@ async fn snap_completed_builds_resolves_a_project_scoped_recipe() {
 
 #[tokio::test]
 async fn snap_show_with_project_skips_resolution() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let mut body = snap_json(&base, "my-snap", json!("my-snap"), false);
     body["self_link"] = json!(format!("{base}/~jdoe/my-project/+snap/my-snap"));
-    let owner_level = server
-        .mock("GET", "/~jdoe/+snap/my-snap")
-        .expect(0)
-        .create_async()
-        .await;
-    let find = server.mock("GET", "/+snaps").expect(0).create_async().await;
-    let scoped = server
-        .mock("GET", "/~jdoe/my-project/+snap/my-snap")
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let owner_level = mock_never(&server, GET, "/~jdoe/+snap/my-snap").await;
+    let find = mock_never(&server, GET, "/+snaps").await;
+    let scoped = mock_get_json(&server, "/~jdoe/my-project/+snap/my-snap", &body).await;
 
     let client = mock_read_client(&server, false);
     let result = snap_result(
@@ -954,8 +931,8 @@ async fn snap_show_with_project_skips_resolution() {
     .unwrap();
 
     assert_read("snap_show_project_scoped", &result, &body, None, &base);
-    owner_level.assert_async().await;
-    find.assert_async().await;
+    owner_level.assert_calls_async(0).await;
+    find.assert_calls_async(0).await;
     scoped.assert_async().await;
 }
 
@@ -963,8 +940,8 @@ async fn snap_show_with_project_skips_resolution() {
 /// `--project` instead of guessing.
 #[tokio::test]
 async fn snap_completed_builds_ambiguous_project_is_a_usage_error() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let mut first = snap_json(&base, "my-snap", json!("my-snap"), false);
     first["self_link"] = json!(format!("{base}/~jdoe/one/+snap/my-snap"));
     first["web_link"] = json!("https://launchpad.net/~jdoe/one/+snap/my-snap");
@@ -972,21 +949,24 @@ async fn snap_completed_builds_ambiguous_project_is_a_usage_error() {
     second["self_link"] = json!(format!("{base}/~jdoe/two/+snap/my-snap"));
     second["web_link"] = json!("https://launchpad.net/~jdoe/two/+snap/my-snap");
     let owner_level = server
-        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
-        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "30".into()))
-        .with_status(404)
-        .with_body("Object: <Person jdoe>, name: 'my-snap'")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path("/~jdoe/+snap/my-snap/completed_builds")
+                .query_param("ws.size", "30");
+            then.status(404)
+                .body("Object: <Person jdoe>, name: 'my-snap'");
+        })
         .await;
-    let find = server
-        .mock("GET", "/+snaps")
-        .match_query(mockito::Matcher::AllOf(vec![
-            mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
-            mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~jdoe")),
-        ]))
-        .with_body(collection(vec![first, second]).to_string())
-        .create_async()
-        .await;
+    let find = mock_get_json_when(
+        &server,
+        "/+snaps",
+        |when| {
+            when.query_param("ws.op", "findByOwner")
+                .query_param("owner", format!("{base}/~jdoe"))
+        },
+        &collection(vec![first, second]),
+    )
+    .await;
 
     let client = mock_read_client(&server, false);
     let err = snap_result(
@@ -1011,8 +991,8 @@ async fn snap_completed_builds_ambiguous_project_is_a_usage_error() {
 
 #[tokio::test]
 async fn snap_show_last_build_prints_recipe_and_completed_page() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let snap_body = snap_json(&base, "my-snap", json!("my-snap"), false);
     let page = completed_page(
         &base,
@@ -1026,19 +1006,14 @@ async fn snap_show_last_build_prints_recipe_and_completed_page() {
         1,
         40,
     );
-    let show = server
-        .mock("GET", "/~jdoe/+snap/my-snap")
-        .with_body(snap_body.to_string())
-        .expect(2)
-        .create_async()
-        .await;
-    let completed = server
-        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
-        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()))
-        .with_body(page.to_string())
-        .expect(1)
-        .create_async()
-        .await;
+    let show = mock_get_json(&server, "/~jdoe/+snap/my-snap", &snap_body).await;
+    let completed = mock_get_json_when(
+        &server,
+        "/~jdoe/+snap/my-snap/completed_builds",
+        |when| when.query_param("ws.size", "1"),
+        &page,
+    )
+    .await;
 
     let client = mock_read_client(&server, false);
 
@@ -1067,7 +1042,7 @@ async fn snap_show_last_build_prints_recipe_and_completed_page() {
     .unwrap();
     let expected = json!({"snap": snap_body, "completed_builds": page});
     assert_read("snap_show_last_build", &result, &expected, None, &base);
-    show.assert_async().await;
+    show.assert_calls_async(2).await;
     completed.assert_async().await;
 }
 
@@ -1076,41 +1051,32 @@ async fn snap_show_last_build_prints_recipe_and_completed_page() {
 /// `completed_builds` request instead of repeating `findByOwner`.
 #[tokio::test]
 async fn snap_show_last_build_project_scoped_resolves_only_once() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let project_link = format!("{base}/~jdoe/my-project/+snap/my-snap");
     let mut snap_body = snap_json(&base, "my-snap", json!("my-snap"), false);
     snap_body["self_link"] = json!(project_link);
     snap_body["web_link"] = json!("https://launchpad.net/~jdoe/my-project/+snap/my-snap");
 
     let owner_show = server
-        .mock("GET", "/~jdoe/+snap/my-snap")
-        .with_status(404)
-        .with_body("Object: <Person jdoe>, name: 'my-snap'")
-        .expect(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/~jdoe/+snap/my-snap");
+            then.status(404)
+                .body("Object: <Person jdoe>, name: 'my-snap'");
+        })
         .await;
-    let owner_builds = server
-        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
-        .expect(0)
-        .create_async()
-        .await;
-    let find = server
-        .mock("GET", "/+snaps")
-        .match_query(mockito::Matcher::AllOf(vec![
-            mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
-            mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~jdoe")),
-        ]))
-        .with_body(collection(vec![snap_body.clone()]).to_string())
-        .expect(1)
-        .create_async()
-        .await;
-    let scoped_show = server
-        .mock("GET", "/~jdoe/my-project/+snap/my-snap")
-        .with_body(snap_body.to_string())
-        .expect(1)
-        .create_async()
-        .await;
+    let owner_builds = mock_never(&server, GET, "/~jdoe/+snap/my-snap/completed_builds").await;
+    let find = mock_get_json_when(
+        &server,
+        "/+snaps",
+        |when| {
+            when.query_param("ws.op", "findByOwner")
+                .query_param("owner", format!("{base}/~jdoe"))
+        },
+        &collection(vec![snap_body.clone()]),
+    )
+    .await;
+    let scoped_show = mock_get_json(&server, "/~jdoe/my-project/+snap/my-snap", &snap_body).await;
     let page = completed_page(
         &base,
         vec![completed_build_json(
@@ -1123,13 +1089,13 @@ async fn snap_show_last_build_project_scoped_resolves_only_once() {
         1,
         1,
     );
-    let scoped_builds = server
-        .mock("GET", "/~jdoe/my-project/+snap/my-snap/completed_builds")
-        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()))
-        .with_body(page.to_string())
-        .expect(1)
-        .create_async()
-        .await;
+    let scoped_builds = mock_get_json_when(
+        &server,
+        "/~jdoe/my-project/+snap/my-snap/completed_builds",
+        |when| when.query_param("ws.size", "1"),
+        &page,
+    )
+    .await;
 
     let client = mock_read_client(&server, false);
     let result = snap_result(
@@ -1149,7 +1115,7 @@ async fn snap_show_last_build_project_scoped_resolves_only_once() {
     assert!(rich.contains("Last build: 2024-05-10 10:26"), "{rich}");
 
     owner_show.assert_async().await;
-    owner_builds.assert_async().await;
+    owner_builds.assert_calls_async(0).await;
     find.assert_async().await;
     scoped_show.assert_async().await;
     scoped_builds.assert_async().await;
@@ -1157,21 +1123,18 @@ async fn snap_show_last_build_project_scoped_resolves_only_once() {
 
 #[tokio::test]
 async fn snap_show_last_build_without_history_reports_none() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let snap_body = snap_json(&base, "my-snap", json!("my-snap"), false);
     let page = completed_page(&base, Vec::new(), 1, 0);
-    let show = server
-        .mock("GET", "/~jdoe/+snap/my-snap")
-        .with_body(snap_body.to_string())
-        .create_async()
-        .await;
-    let completed = server
-        .mock("GET", "/~jdoe/+snap/my-snap/completed_builds")
-        .match_query(mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()))
-        .with_body(page.to_string())
-        .create_async()
-        .await;
+    let show = mock_get_json(&server, "/~jdoe/+snap/my-snap", &snap_body).await;
+    let completed = mock_get_json_when(
+        &server,
+        "/~jdoe/+snap/my-snap/completed_builds",
+        |when| when.query_param("ws.size", "1"),
+        &page,
+    )
+    .await;
 
     let client = mock_read_client(&server, false);
     let result = snap_result(
@@ -1242,8 +1205,8 @@ fn snap_cli_rejects_invalid_path_segments() {
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn snap_request_builds_prints_the_build_request_entry() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let entry = json!({
         "builds_collection_link": format!("{base}/~jdoe/+snap/my-snap/+build-request/5/builds"),
         "date_finished": null,
@@ -1257,27 +1220,19 @@ async fn snap_request_builds_prints_the_build_request_entry() {
         "web_link": "https://launchpad.net/~jdoe/+snap/my-snap/+build-request/5",
     });
     let request = server
-        .mock("POST", "/~jdoe/+snap/my-snap")
-        .match_body(mockito::Matcher::AllOf(vec![
-            mockito::Matcher::UrlEncoded("ws.op".into(), "requestBuilds".into()),
-            mockito::Matcher::UrlEncoded(
-                "archive".into(),
-                format!("{base}/ubuntu/+archive/primary"),
-            ),
-            mockito::Matcher::UrlEncoded("pocket".into(), "Updates".into()),
-        ]))
-        .with_status(201)
-        .with_header(
-            "Location",
-            &format!("{base}/~jdoe/+snap/my-snap/+build-request/5"),
-        )
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/~jdoe/+snap/my-snap")
+                .form_urlencoded_tuple("ws.op", "requestBuilds")
+                .form_urlencoded_tuple("archive", format!("{base}/ubuntu/+archive/primary"))
+                .form_urlencoded_tuple("pocket", "Updates");
+            then.status(201).header(
+                "Location",
+                format!("{base}/~jdoe/+snap/my-snap/+build-request/5"),
+            );
+        })
         .await;
-    let read_back = server
-        .mock("GET", "/~jdoe/+snap/my-snap/+build-request/5")
-        .with_body(entry.to_string())
-        .create_async()
-        .await;
+    let read_back = mock_get_json(&server, "/~jdoe/+snap/my-snap/+build-request/5", &entry).await;
 
     let client = mock_read_client(&server, true);
     let result = snap_result(
@@ -1313,44 +1268,46 @@ async fn snap_request_builds_prints_the_build_request_entry() {
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn access_token_list_prints_launchpad_collection() {
-    let mut server = mockito::Server::new_async().await;
+    let server = MockServer::start_async().await;
     let body = collection(vec![
         access_token_json(LP, "launchpad", 1, json!(TIMESTAMP)),
         access_token_json(LP, "launchpad", 2, json!(null)),
     ]);
-    let list = server
-        .mock("GET", "/launchpad")
-        .match_query(mockito::Matcher::UrlEncoded(
-            "ws.op".into(),
-            "getAccessTokens".into(),
-        ))
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let list = mock_get_json_when(
+        &server,
+        "/launchpad",
+        |when| when.query_param("ws.op", "getAccessTokens"),
+        &body,
+    )
+    .await;
 
     let client = mock_read_client(&server, true);
     let result = access_token_result(&client, access_token(&["list", "--project", "launchpad"]))
         .await
         .unwrap();
-    assert_read("access_token_list", &result, &body, Some(2), &server.url());
+    assert_read(
+        "access_token_list",
+        &result,
+        &body,
+        Some(2),
+        &server.base_url(),
+    );
     list.assert_async().await;
 }
 
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn access_token_list_git_prints_launchpad_collection() {
-    let mut server = mockito::Server::new_async().await;
+    let server = MockServer::start_async().await;
     let repo = "~jdoe/launchpad/+git/repo";
     let body = collection(vec![access_token_json(LP, repo, 4, json!(null))]);
-    let list = server
-        .mock("GET", "/~jdoe/launchpad/+git/repo")
-        .match_query(mockito::Matcher::UrlEncoded(
-            "ws.op".into(),
-            "getAccessTokens".into(),
-        ))
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let list = mock_get_json_when(
+        &server,
+        "/~jdoe/launchpad/+git/repo",
+        |when| when.query_param("ws.op", "getAccessTokens"),
+        &body,
+    )
+    .await;
 
     let client = mock_read_client(&server, true);
     let result = access_token_result(&client, access_token(&["list-git", "--repo", repo]))
@@ -1361,7 +1318,7 @@ async fn access_token_list_git_prints_launchpad_collection() {
         &result,
         &body,
         Some(1),
-        &server.url(),
+        &server.base_url(),
     );
     list.assert_async().await;
 }
@@ -1388,20 +1345,18 @@ fn assert_issued_secret(name: &str, result: &CommandResult, base: &str) {
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn access_token_issue_prints_the_secret_even_when_quiet() {
-    let mut server = mockito::Server::new_async().await;
+    let server = MockServer::start_async().await;
     let issue = server
-        .mock("POST", "/launchpad")
-        .match_body(mockito::Matcher::AllOf(vec![
-            mockito::Matcher::UrlEncoded("ws.op".into(), "issueAccessToken".into()),
-            mockito::Matcher::UrlEncoded("description".into(), "CI token".into()),
-            // Repeated keys: UrlEncoded matches only one value per key.
-            mockito::Matcher::Regex(
-                "scopes=repository%3Apush&scopes=repository%3Abuild_status".into(),
-            ),
-        ]))
-        .with_header("Content-Type", "application/json")
-        .with_body(json!(TOKEN_SECRET).to_string())
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/launchpad")
+                .form_urlencoded_tuple("ws.op", "issueAccessToken")
+                .form_urlencoded_tuple("description", "CI token")
+                .body_matches("scopes=repository%3Apush&scopes=repository%3Abuild_status");
+            then.status(200)
+                .header("Content-Type", "application/json")
+                .body(json!(TOKEN_SECRET).to_string());
+        })
         .await;
 
     let client = mock_read_client(&server, true);
@@ -1419,24 +1374,25 @@ async fn access_token_issue_prints_the_secret_even_when_quiet() {
     )
     .await
     .unwrap();
-    assert_issued_secret("access_token_issue", &result, &server.url());
+    assert_issued_secret("access_token_issue", &result, &server.base_url());
     issue.assert_async().await;
 }
 
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn access_token_issue_git_prints_the_secret_even_when_quiet() {
-    let mut server = mockito::Server::new_async().await;
+    let server = MockServer::start_async().await;
     let issue = server
-        .mock("POST", "/~jdoe/launchpad/+git/repo")
-        .match_body(mockito::Matcher::AllOf(vec![
-            mockito::Matcher::UrlEncoded("ws.op".into(), "issueAccessToken".into()),
-            mockito::Matcher::UrlEncoded("description".into(), "CI token".into()),
-            mockito::Matcher::UrlEncoded("scopes".into(), "repository:push".into()),
-        ]))
-        .with_header("Content-Type", "application/json")
-        .with_body(json!(TOKEN_SECRET).to_string())
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/~jdoe/launchpad/+git/repo")
+                .form_urlencoded_tuple("ws.op", "issueAccessToken")
+                .form_urlencoded_tuple("description", "CI token")
+                .form_urlencoded_tuple("scopes", "repository:push");
+            then.status(200)
+                .header("Content-Type", "application/json")
+                .body(json!(TOKEN_SECRET).to_string());
+        })
         .await;
 
     let client = mock_read_client(&server, true);
@@ -1454,24 +1410,22 @@ async fn access_token_issue_git_prints_the_secret_even_when_quiet() {
     )
     .await
     .unwrap();
-    assert_issued_secret("access_token_issue_git", &result, &server.url());
+    assert_issued_secret("access_token_issue_git", &result, &server.base_url());
     issue.assert_async().await;
 }
 
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn access_token_revoke_prints_an_lpcli_object_and_quiet_prints_nothing() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let revoke = server
-        .mock("POST", "/launchpad/+access-token/1")
-        .match_body(mockito::Matcher::UrlEncoded(
-            "ws.op".into(),
-            "revoke".into(),
-        ))
-        .with_status(200)
-        .with_body("null")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/launchpad/+access-token/1")
+                .form_urlencoded_tuple("ws.op", "revoke");
+            then.status(200).body("null");
+        })
         .await;
 
     let client = mock_read_client(&server, true);

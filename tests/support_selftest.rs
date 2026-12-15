@@ -7,6 +7,7 @@
 mod support;
 
 use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -464,4 +465,152 @@ async fn serve_rebased_rewrites_links_for_local_mock_server() {
         Some("Mentions https://api.launchpad.net/devel/bugs/1 in text")
     );
     mock.assert_async().await;
+}
+
+/// Scan Rust source code for `.path("...?")` literals (single-line or wrapped
+/// across lines, ignoring `//` line comments) so no inline `httpmock` test can
+/// silently embed a query string in `When::path`.
+fn find_embedded_query_paths(source: &str) -> Vec<(usize, String)> {
+    // Strip `//` comments while preserving line breaks so line numbers stay exact.
+    let mut stripped = String::with_capacity(source.len());
+    for line in source.lines() {
+        let code = strip_line_comment(line);
+        stripped.push_str(code);
+        stripped.push('\n');
+    }
+
+    let mut findings = Vec::new();
+    let mut cursor = 0;
+    while let Some(rel) = stripped[cursor..].find(".path(") {
+        let call_start = cursor + rel;
+        let line_no = stripped[..call_start]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count()
+            + 1;
+        let after_paren = call_start + ".path(".len();
+        let rest = stripped[after_paren..].trim_start();
+        if let Some(after_quote) = rest.strip_prefix('"')
+            && let Some(literal) = take_string_literal(after_quote)
+            && literal.contains('?')
+        {
+            findings.push((line_no, literal));
+        }
+        cursor = after_paren;
+    }
+    findings
+}
+
+fn strip_line_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+        } else if b == b'"' {
+            in_string = true;
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            return &line[..i];
+        }
+        i += 1;
+    }
+    line
+}
+
+fn take_string_literal(after_opening_quote: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut escaped = false;
+    for ch in after_opening_quote.chars() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+fn collect_rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let entries = std::fs::read_dir(dir)
+        .unwrap_or_else(|err| panic!("cannot read directory {}: {err}", dir.display()));
+    for entry in entries {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            collect_rust_files(&path, out);
+        } else if path.extension() == Some(OsStr::new("rs")) {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn embedded_query_path_scanner_detects_single_and_multiline_calls_and_ignores_comments() {
+    let sample = r#"
+        // when.method(GET).path("/ignored?ws.op=comment");
+        when.method(GET).path("/bugs").query_param("ws.op", "searchTasks");
+        when.method(GET).path("/bugs?ws.op=singleLine");
+        when.method(GET)
+            .path(
+                "/bugs/bugtrackers?ws.op=multiLine&name=debbugs"
+            );
+    "#;
+    let hits = find_embedded_query_paths(sample);
+    assert_eq!(
+        hits,
+        vec![
+            (4, "/bugs?ws.op=singleLine".to_owned()),
+            (
+                6,
+                "/bugs/bugtrackers?ws.op=multiLine&name=debbugs".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn no_rust_source_or_test_embeds_query_string_in_mock_path_call() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    collect_rust_files(&manifest_dir.join("src"), &mut files);
+    collect_rust_files(&manifest_dir.join("tests"), &mut files);
+    files.sort();
+    assert!(!files.is_empty());
+
+    let mut violations = Vec::new();
+    for file in files {
+        let rel = file
+            .strip_prefix(manifest_dir)
+            .unwrap_or(&file)
+            .display()
+            .to_string();
+        // This self-test file intentionally includes sample strings with `.path("...?")`.
+        if rel == "tests/support_selftest.rs" {
+            continue;
+        }
+        let source = std::fs::read_to_string(&file)
+            .unwrap_or_else(|err| panic!("cannot read {}: {err}", file.display()));
+        for (line_no, literal) in find_embedded_query_paths(&source) {
+            violations.push(format!("{rel}:{line_no}: .path({literal:?})"));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "found embedded '?' query strings in .path(...) calls (split with .query_param(...)):\n{}",
+        violations.join("\n")
+    );
 }

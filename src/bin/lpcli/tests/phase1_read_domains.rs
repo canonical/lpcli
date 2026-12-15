@@ -14,44 +14,16 @@
 
 use std::path::Path;
 
+use super::mock_support::{
+    LP, assert_calls_at_least, mock_get_json_when, mock_never, mock_never_when,
+    mock_unsigned_get_json, no_query, op, rebase, stable,
+};
 #[allow(unused_imports)]
 use super::*;
 use crate::output::tests::{assert_plain_invariants, assert_tsv_invariants};
+use httpmock::{Method::GET, Mock, MockServer};
 use lpcli::error::LpError;
-use mockito::Matcher;
 use serde_json::{Value, json};
-
-const LP: &str = "https://api.launchpad.net/devel";
-
-/// Replace the production API root in every string, so links in mocked
-/// bodies point at the mock server, and pagination links can be followed.
-fn rebase(value: Value, base: &str) -> Value {
-    match value {
-        Value::String(text) => Value::String(text.replace(LP, base)),
-        Value::Array(values) => values.into_iter().map(|v| rebase(v, base)).collect(),
-        Value::Object(map) => map
-            .into_iter()
-            .map(|(key, value)| (key, rebase(value, base)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-        other => other,
-    }
-}
-
-/// The JSON report with the mock-server URL replaced by the production API
-/// root, so snapshots do not depend on the server's port.
-fn stable(value: &Value, base: &str) -> Value {
-    match value {
-        Value::String(text) => Value::String(text.replace(base, LP)),
-        Value::Array(values) => values.iter().map(|v| stable(v, base)).collect(),
-        Value::Object(map) => map
-            .iter()
-            .map(|(key, value)| (key.replace(base, LP), stable(value, base)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-        other => other.clone(),
-    }
-}
 
 /// Snapshot a JSON report with timestamps redacted.
 macro_rules! assert_json_report {
@@ -91,26 +63,6 @@ fn assert_list(report: &Report) {
         .len();
     assert_eq!(report.records.rows.len(), entries);
     assert_tsv_invariants(&render(report, OutputMode::Tsv), entries);
-}
-
-async fn mock_get(
-    server: &mut mockito::Server,
-    path: &str,
-    query: Matcher,
-    body: &Value,
-) -> mockito::Mock {
-    server
-        .mock("GET", path)
-        .match_query(query)
-        .match_header("authorization", Matcher::Missing)
-        .with_header("content-type", "application/json")
-        .with_body(body.to_string())
-        .create_async()
-        .await
-}
-
-fn op(name: &str) -> Matcher {
-    Matcher::UrlEncoded("ws.op".into(), name.into())
 }
 
 fn entry(kind: &str, path: &str, fields: Value) -> Value {
@@ -157,7 +109,7 @@ fn parsed(args: &[&str]) -> Command {
 
 /// Run one read command against the mock server and check its JSON is the
 /// mocked Launchpad body, unchanged.
-async fn run(server: &mockito::Server, args: &[&str]) -> Report {
+async fn run(server: &MockServer, args: &[&str]) -> Report {
     let client = mock_read_client(server, false);
     match parsed(args) {
         Command::Person(cmd) => person_report(&client, cmd).await,
@@ -281,10 +233,10 @@ fn read_domain_json_accepts_fields_and_public() {
 
 #[tokio::test]
 async fn person_show_prints_the_launchpad_entry() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let body = rebase(person_json("jdoe", "Jane Doe", false), &base);
-    let mock = mock_get(&mut server, "/~jdoe", Matcher::Missing, &body).await;
+    let mock = mock_unsigned_get_json(&server, "/~jdoe", no_query, &body).await;
     let report = run(&server, &["person", "show", "-n", "jdoe"]).await;
     assert_eq!(report.json, body);
     assert_modes(&report);
@@ -300,8 +252,8 @@ async fn person_show_prints_the_launchpad_entry() {
 
 #[tokio::test]
 async fn person_lists_print_launchpad_collections() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let people_body = rebase(
         collection(vec![
             person_json("jdoe", "Jane Doe", false),
@@ -350,17 +302,17 @@ async fn person_lists_print_launchpad_collections() {
         &base,
     );
     let mocks = [
-        mock_get(&mut server, "/people", op("find"), &people_body).await,
-        mock_get(
-            &mut server,
+        mock_unsigned_get_json(&server, "/people", op("find"), &people_body).await,
+        mock_unsigned_get_json(
+            &server,
             "/~ubuntu-dev/members_details",
-            Matcher::Missing,
+            no_query,
             &members_body,
         )
         .await,
-        mock_get(&mut server, "/bugs", op("searchTasks"), &bugs_body).await,
-        mock_get(&mut server, "/~jdoe/ppas", Matcher::Missing, &ppas_body).await,
-        mock_get(&mut server, "/~jdoe", op("getOwnedTeams"), &teams_body).await,
+        mock_unsigned_get_json(&server, "/bugs", op("searchTasks"), &bugs_body).await,
+        mock_unsigned_get_json(&server, "/~jdoe/ppas", no_query, &ppas_body).await,
+        mock_unsigned_get_json(&server, "/~jdoe", op("getOwnedTeams"), &teams_body).await,
     ];
     for (name, args, body) in [
         (
@@ -402,7 +354,7 @@ async fn person_lists_print_launchpad_collections() {
         Some("7\tCrash\\twith tab\tNew\tUndecided")
     );
     for mock in mocks {
-        mock.expect_at_least(1).assert_async().await;
+        assert_calls_at_least(&mock, 1).await;
     }
 }
 
@@ -446,8 +398,8 @@ fn source_json(name: &str, version: &str, id: u64) -> Value {
 
 #[tokio::test]
 async fn package_entries_print_the_launchpad_entry() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let series = rebase(series_json("noble", "24.04", "Supported"), &base);
     let ppa = rebase(
         entry(
@@ -472,15 +424,9 @@ async fn package_entries_print_the_launchpad_entry() {
         &base,
     );
     let mocks = [
-        mock_get(&mut server, "/ubuntu/noble", Matcher::Missing, &series).await,
-        mock_get(
-            &mut server,
-            "/~jdoe/+archive/ubuntu/ppa",
-            Matcher::Missing,
-            &ppa,
-        )
-        .await,
-        mock_get(&mut server, "/ubuntu", Matcher::Missing, &distro).await,
+        mock_unsigned_get_json(&server, "/ubuntu/noble", no_query, &series).await,
+        mock_unsigned_get_json(&server, "/~jdoe/+archive/ubuntu/ppa", no_query, &ppa).await,
+        mock_unsigned_get_json(&server, "/ubuntu", no_query, &distro).await,
     ];
     for (name, args, body) in [
         // "24.04" is canonicalised to the "noble" series.
@@ -508,8 +454,8 @@ async fn package_entries_print_the_launchpad_entry() {
 
 #[tokio::test]
 async fn package_lists_print_launchpad_collections() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let series = rebase(
         collection(vec![
             series_json("noble", "24.04", "Supported"),
@@ -532,22 +478,22 @@ async fn package_lists_print_launchpad_collections() {
         &base,
     );
     let mocks = [
-        mock_get(&mut server, "/ubuntu/series", Matcher::Missing, &series).await,
-        mock_get(
-            &mut server,
+        mock_unsigned_get_json(&server, "/ubuntu/series", no_query, &series).await,
+        mock_unsigned_get_json(
+            &server,
             "/ubuntu/+archive/primary",
-            Matcher::AllOf(vec![
-                op("getPublishedSources"),
-                Matcher::UrlEncoded("source_name".into(), "hello".into()),
-                Matcher::UrlEncoded("pocket".into(), "Updates".into()),
-                Matcher::UrlEncoded("distro_series".into(), format!("{base}/ubuntu/noble")),
-                Matcher::UrlEncoded("ws.size".into(), "1".into()),
-            ]),
+            |when| {
+                when.query_param("ws.op", "getPublishedSources")
+                    .query_param("source_name", "hello")
+                    .query_param("pocket", "Updates")
+                    .query_param("distro_series", format!("{base}/ubuntu/noble"))
+                    .query_param("ws.size", "1")
+            },
             &search,
         )
         .await,
-        mock_get(
-            &mut server,
+        mock_unsigned_get_json(
+            &server,
             "/~jdoe/+archive/ubuntu/ppa",
             op("getPublishedSources"),
             &ppa_sources,
@@ -581,14 +527,14 @@ async fn package_lists_print_launchpad_collections() {
     let report = run(&server, &["package", "list-series"]).await;
     insta::assert_snapshot!("package_list_series_tsv", render(&report, OutputMode::Tsv));
     for mock in mocks {
-        mock.expect_at_least(1).assert_async().await;
+        assert_calls_at_least(&mock, 1).await;
     }
 }
 
 #[tokio::test]
 async fn package_search_and_ppa_sources_show_normalized_maintainer() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let with_maint = |id: u64, name: &str, version: &str, maint: Option<&str>| {
         let mut entry = rebase(source_json(name, version, id), &base);
         entry["package_maintainer_link"] =
@@ -613,18 +559,18 @@ async fn package_search_and_ppa_sources_show_normalized_maintainer() {
         ],
     });
 
-    let search_mock = mock_get(
-        &mut server,
+    let search_mock = mock_unsigned_get_json(
+        &server,
         "/ubuntu/+archive/primary",
-        Matcher::AllOf(vec![
-            op("getPublishedSources"),
-            Matcher::UrlEncoded("distro_series".into(), format!("{base}/ubuntu/noble")),
-        ]),
+        |when| {
+            when.query_param("ws.op", "getPublishedSources")
+                .query_param("distro_series", format!("{base}/ubuntu/noble"))
+        },
         &search_body,
     )
     .await;
-    let ppa_mock = mock_get(
-        &mut server,
+    let ppa_mock = mock_unsigned_get_json(
+        &server,
         "/~mozillateam/+archive/ubuntu/ppa",
         op("getPublishedSources"),
         &ppa_body,
@@ -709,8 +655,8 @@ fn build_json(id: u64, arch: &str, state: &str, datebuilt: Option<&str>) -> Valu
 
 #[tokio::test]
 async fn package_builds_lists_build_results_and_active_binaries() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let source1 = rebase(source_json("mutter", "50.1-0ubuntu2.5", 1), &base);
     let mut source2 = rebase(source_json("mutter", "50.1-0ubuntu2.6", 2), &base);
     source2["status"] = json!("Pending");
@@ -745,32 +691,36 @@ async fn package_builds_lists_build_results_and_active_binaries() {
         &base,
     );
 
-    let sources_mock = mock_get(
-        &mut server,
+    let sources_mock = mock_unsigned_get_json(
+        &server,
         "/ubuntu/+archive/primary",
-        Matcher::AllOf(vec![
-            op("getPublishedSources"),
-            Matcher::Regex("status=Published&status=Superseded&status=Pending".into()),
-        ]),
+        |when| {
+            when.query_param("ws.op", "getPublishedSources")
+                .is_true(|req| {
+                    req.uri().query().is_some_and(|q| {
+                        q.contains("status=Published&status=Superseded&status=Pending")
+                    })
+                })
+        },
         &sources,
     )
     .await;
-    let builds1_mock = mock_get(
-        &mut server,
+    let builds1_mock = mock_unsigned_get_json(
+        &server,
         "/ubuntu/+archive/primary/+sourcepub/1",
         op("getBuilds"),
         &builds1,
     )
     .await;
-    let builds2_mock = mock_get(
-        &mut server,
+    let builds2_mock = mock_unsigned_get_json(
+        &server,
         "/ubuntu/+archive/primary/+sourcepub/2",
         op("getBuilds"),
         &builds2,
     )
     .await;
-    let binaries_mock = mock_get(
-        &mut server,
+    let binaries_mock = mock_unsigned_get_json(
+        &server,
         "/ubuntu/+archive/primary/+sourcepub/1",
         op("getPublishedBinaries"),
         &binaries,
@@ -856,23 +806,23 @@ async fn package_builds_lists_build_results_and_active_binaries() {
     assert_eq!(excluded.records.rows[0][0].as_deref(), Some("10"));
 
     for mock in [sources_mock, builds1_mock, builds2_mock, binaries_mock] {
-        mock.expect_at_least(1).assert_async().await;
+        assert_calls_at_least(&mock, 1).await;
     }
 }
 
 #[tokio::test]
 async fn package_builds_canonicalizes_series_skips_filtered_binary_checks_and_handles_ppa() {
     // 1. Primary archive with version alias (`24.04`) canonicalizes to `noble`.
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let empty_sources = json!({"start": 0, "total_size": 0, "entries": []});
-    let primary_mock = mock_get(
-        &mut server,
+    let primary_mock = mock_unsigned_get_json(
+        &server,
         "/ubuntu/+archive/primary",
-        Matcher::AllOf(vec![
-            op("getPublishedSources"),
-            Matcher::UrlEncoded("distro_series".into(), format!("{base}/ubuntu/noble")),
-        ]),
+        |when| {
+            when.query_param("ws.op", "getPublishedSources")
+                .query_param("distro_series", format!("{base}/ubuntu/noble"))
+        },
         &empty_sources,
     )
     .await;
@@ -892,8 +842,8 @@ async fn package_builds_canonicalizes_series_skips_filtered_binary_checks_and_ha
 
     // 2. PPA with mixed-case series (`Noble`), truncated pagination, and `--state failed`
     // skips `getPublishedBinaries` for sources filtered out locally.
-    let mut ppa_server = isolated_mock_server().await;
-    let ppa_base = ppa_server.url();
+    let ppa_server = MockServer::start_async().await;
+    let ppa_base = ppa_server.base_url();
     let ppa_pub_ok = rebase(source_json("mutter", "50.1-1~ppa1", 10), &ppa_base);
     let ppa_pub_fail = rebase(source_json("mutter", "50.1-1~ppa2", 11), &ppa_base);
     let ppa_sources = json!({
@@ -902,23 +852,23 @@ async fn package_builds_canonicalizes_series_skips_filtered_binary_checks_and_ha
         "next_collection_link": format!("{ppa_base}/~jdoe/+archive/ubuntu/test?ws.start=2"),
         "entries": [ppa_pub_ok, ppa_pub_fail],
     });
-    let ppa_info = mock_get(
-        &mut ppa_server,
+    let ppa_info = mock_unsigned_get_json(
+        &ppa_server,
         "/~jdoe/+archive/ubuntu/test",
-        Matcher::Missing,
+        no_query,
         &json!({
             "name": "test",
             "self_link": format!("{ppa_base}/~jdoe/+archive/ubuntu/test"),
         }),
     )
     .await;
-    let ppa_sources_mock = mock_get(
-        &mut ppa_server,
+    let ppa_sources_mock = mock_unsigned_get_json(
+        &ppa_server,
         "/~jdoe/+archive/ubuntu/test",
-        Matcher::AllOf(vec![
-            op("getPublishedSources"),
-            Matcher::UrlEncoded("distro_series".into(), format!("{ppa_base}/ubuntu/noble")),
-        ]),
+        |when| {
+            when.query_param("ws.op", "getPublishedSources")
+                .query_param("distro_series", format!("{ppa_base}/ubuntu/noble"))
+        },
         &ppa_sources,
     )
     .await;
@@ -938,15 +888,15 @@ async fn package_builds_canonicalizes_series_skips_filtered_binary_checks_and_ha
         }),
         &ppa_base,
     );
-    let builds_ok_mock = mock_get(
-        &mut ppa_server,
+    let builds_ok_mock = mock_unsigned_get_json(
+        &ppa_server,
         "/ubuntu/+archive/primary/+sourcepub/10",
         op("getBuilds"),
         &ok_builds,
     )
     .await;
-    let builds_fail_mock = mock_get(
-        &mut ppa_server,
+    let builds_fail_mock = mock_unsigned_get_json(
+        &ppa_server,
         "/ubuntu/+archive/primary/+sourcepub/11",
         op("getBuilds"),
         &fail_builds,
@@ -954,12 +904,13 @@ async fn package_builds_canonicalizes_series_skips_filtered_binary_checks_and_ha
     .await;
     // Source 10 only has a successful build, which `--state failed` filters out,
     // so `getPublishedBinaries` must not be queried at all.
-    let binaries_skipped_mock = ppa_server
-        .mock("GET", "/ubuntu/+archive/primary/+sourcepub/10")
-        .match_query(op("getPublishedBinaries"))
-        .expect(0)
-        .create_async()
-        .await;
+    let binaries_skipped_mock = mock_never_when(
+        &ppa_server,
+        GET,
+        "/ubuntu/+archive/primary/+sourcepub/10",
+        op("getPublishedBinaries"),
+    )
+    .await;
 
     let ppa_report = run(
         &ppa_server,
@@ -996,61 +947,53 @@ async fn package_builds_canonicalizes_series_skips_filtered_binary_checks_and_ha
     assert!(crate::output::status_style("Dependency wait").is_some());
     assert!(crate::output::status_style("No builds yet").is_some());
 
-    for mock in [
-        ppa_info,
-        ppa_sources_mock,
-        builds_ok_mock,
-        builds_fail_mock,
-        binaries_skipped_mock,
-    ] {
+    for mock in [ppa_info, ppa_sources_mock, builds_ok_mock, builds_fail_mock] {
         mock.assert_async().await;
     }
+    binaries_skipped_mock.assert_calls_async(0).await;
 }
 
 #[tokio::test]
 async fn package_builds_short_circuits_on_get_builds_error() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let entries: Vec<Value> = (1..=16)
         .map(|id| rebase(source_json("mutter", &format!("50.1-{id}"), id), &base))
         .collect();
     let sources = json!({"start": 0, "total_size": 16, "entries": entries});
-    let sources_mock = mock_get(
-        &mut server,
+    let sources_mock = mock_unsigned_get_json(
+        &server,
         "/ubuntu/+archive/primary",
         op("getPublishedSources"),
         &sources,
     )
     .await;
     let first_err = server
-        .mock("GET", "/ubuntu/+archive/primary/+sourcepub/1")
-        .match_query(op("getBuilds"))
-        .with_status(429)
-        .with_header("Retry-After", "300")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path("/ubuntu/+archive/primary/+sourcepub/1")
+                .query_param("ws.op", "getBuilds");
+            then.status(429).header("Retry-After", "300");
+        })
         .await;
     let in_flight_ok = server
-        .mock(
-            "GET",
-            Matcher::Regex(r"^/ubuntu/\+archive/primary/\+sourcepub/[2-8]$".into()),
-        )
-        .match_query(op("getBuilds"))
-        .with_status(200)
-        .with_body(json!({"start": 0, "total_size": 0, "entries": []}).to_string())
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path_matches(r"^/ubuntu/\+archive/primary/\+sourcepub/[2-8]$")
+                .query_param("ws.op", "getBuilds");
+            then.status(200)
+                .body(json!({"start": 0, "total_size": 0, "entries": []}).to_string());
+        })
         .await;
     let mut later_mocks = Vec::new();
     for id in 9..=16 {
         later_mocks.push(
-            server
-                .mock(
-                    "GET",
-                    format!("/ubuntu/+archive/primary/+sourcepub/{id}").as_str(),
-                )
-                .match_query(op("getBuilds"))
-                .expect(0)
-                .create_async()
-                .await,
+            mock_never(
+                &server,
+                GET,
+                &format!("/ubuntu/+archive/primary/+sourcepub/{id}"),
+            )
+            .await,
         );
     }
 
@@ -1070,16 +1013,16 @@ async fn package_builds_short_circuits_on_get_builds_error() {
     );
     sources_mock.assert_async().await;
     first_err.assert_async().await;
-    in_flight_ok.expect_at_least(0).assert_async().await;
+    assert_calls_at_least(&in_flight_ok, 0).await;
     for mock in later_mocks {
-        mock.assert_async().await;
+        mock.assert_calls_async(0).await;
     }
 }
 
 #[tokio::test]
 async fn package_builds_reports_sources_without_builds() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let mut source = rebase(source_json("mutter", "50.1-0ubuntu2.6", 3), &base);
     source["status"] = json!("Pending");
     let sources = rebase(
@@ -1088,27 +1031,28 @@ async fn package_builds_reports_sources_without_builds() {
     );
     let builds = json!({"start": 0, "total_size": 0, "entries": []});
 
-    let sources_mock = mock_get(
-        &mut server,
+    let sources_mock = mock_unsigned_get_json(
+        &server,
         "/ubuntu/+archive/primary",
         op("getPublishedSources"),
         &sources,
     )
     .await;
-    let builds_mock = mock_get(
-        &mut server,
+    let builds_mock = mock_unsigned_get_json(
+        &server,
         "/ubuntu/+archive/primary/+sourcepub/3",
         op("getBuilds"),
         &builds,
     )
     .await;
     // No successful build, so lpcli must not ask for binaries.
-    let binaries_mock = server
-        .mock("GET", "/ubuntu/+archive/primary/+sourcepub/3")
-        .match_query(op("getPublishedBinaries"))
-        .expect(0)
-        .create_async()
-        .await;
+    let binaries_mock = mock_never_when(
+        &server,
+        GET,
+        "/ubuntu/+archive/primary/+sourcepub/3",
+        op("getPublishedBinaries"),
+    )
+    .await;
 
     let report = run(
         &server,
@@ -1129,17 +1073,17 @@ async fn package_builds_reports_sources_without_builds() {
 
     sources_mock.assert_async().await;
     builds_mock.assert_async().await;
-    binaries_mock.assert_async().await;
+    binaries_mock.assert_calls_async(0).await;
 }
 
 #[tokio::test]
 async fn package_builds_unknown_ppa_is_not_found() {
-    let mut server = isolated_mock_server().await;
+    let server = MockServer::start_async().await;
     let mock = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/missing")
-        .with_status(404)
-        .with_body("{}")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/~jdoe/+archive/ubuntu/missing");
+            then.status(404).body("{}");
+        })
         .await;
     let client = mock_read_client(&server, false);
     let Command::Package(cmd) = parsed(&["package", "builds", "-o", "jdoe", "-p", "missing"])
@@ -1156,26 +1100,25 @@ async fn package_builds_unknown_ppa_is_not_found() {
 // package download
 // ---------------------------------------------------------------------------
 
-struct DownloadFixture {
-    server: mockito::Server,
+struct DownloadFixture<'a> {
+    server: &'a MockServer,
     dir: tempfile::TempDir,
-    mocks: Vec<mockito::Mock>,
+    mocks: Vec<Mock<'a>>,
 }
 
-impl DownloadFixture {
+impl<'a> DownloadFixture<'a> {
     /// Mock a publication with the given files; `None` bodies fail with 404.
-    async fn new(files: &[(&str, Option<&str>)]) -> Self {
-        let mut server = isolated_mock_server().await;
-        let base = server.url();
+    async fn new(server: &'a MockServer, files: &[(&str, Option<&str>)]) -> Self {
+        let base = server.base_url();
         let publication = rebase(source_json("hello", "2.10-3", 1), &base);
-        let search = mock_get(
-            &mut server,
+        let search = mock_unsigned_get_json(
+            server,
             "/ubuntu/+archive/primary",
-            Matcher::AllOf(vec![
-                op("getPublishedSources"),
-                Matcher::UrlEncoded("exact_match".into(), "true".into()),
-                Matcher::UrlEncoded("source_name".into(), "hello".into()),
-            ]),
+            |when| {
+                when.query_param("ws.op", "getPublishedSources")
+                    .query_param("exact_match", "true")
+                    .query_param("source_name", "hello")
+            },
             &collection(vec![publication]),
         )
         .await;
@@ -1183,8 +1126,8 @@ impl DownloadFixture {
             .iter()
             .map(|(name, _)| format!("{base}/+files/{name}"))
             .collect();
-        let list = mock_get(
-            &mut server,
+        let list = mock_unsigned_get_json(
+            server,
             "/ubuntu/+archive/primary/+sourcepub/1",
             op("sourceFileUrls"),
             &json!(urls),
@@ -1192,12 +1135,20 @@ impl DownloadFixture {
         .await;
         let mut mocks = vec![search, list];
         for (name, body) in files {
-            let mock = server.mock("GET", format!("/+files/{name}").as_str());
-            let mock = match body {
-                Some(body) => mock.with_body(*body),
-                None => mock.with_status(404),
-            };
-            mocks.push(mock.create_async().await);
+            let mock = server
+                .mock_async(|when, then| {
+                    when.method(GET).path(format!("/+files/{name}"));
+                    match body {
+                        Some(body) => {
+                            then.status(200).body(*body);
+                        }
+                        None => {
+                            then.status(404);
+                        }
+                    }
+                })
+                .await;
+            mocks.push(mock);
         }
         Self {
             server,
@@ -1217,7 +1168,7 @@ impl DownloadFixture {
     }
 
     async fn download(&self) -> (SourceDownload, bool) {
-        let client = mock_read_client(&self.server, false);
+        let client = mock_read_client(self.server, false);
         let mut announced = false;
         let found = package_download(&client, &self.request(), |report| {
             announced = true;
@@ -1232,7 +1183,7 @@ impl DownloadFixture {
     /// The report JSON with the temporary directory and server redacted.
     fn stable_json(&self, report: &Report) -> Value {
         let output_dir = self.request().output_dir;
-        let mut json = stable(&report.json, &self.server.url());
+        let mut json = stable(&report.json, &self.server.base_url());
         let fields = &mut json["lpcli"];
         assert_eq!(
             fields["output_directory"],
@@ -1252,10 +1203,14 @@ impl DownloadFixture {
 
 #[tokio::test]
 async fn package_download_reports_every_file_and_succeeds() {
-    let fixture = DownloadFixture::new(&[
-        ("hello_2.10-3.dsc", Some("dsc")),
-        ("hello_2.10.orig.tar.gz", Some("orig tarball")),
-    ])
+    let server = MockServer::start_async().await;
+    let fixture = DownloadFixture::new(
+        &server,
+        &[
+            ("hello_2.10-3.dsc", Some("dsc")),
+            ("hello_2.10.orig.tar.gz", Some("orig tarball")),
+        ],
+    )
     .await;
     let (found, announced) = fixture.download().await;
     assert!(announced);
@@ -1263,7 +1218,10 @@ async fn package_download_reports_every_file_and_succeeds() {
     let report = package_download_report(&found);
     assert_eq!(
         report.json["source_package_publishing_history"],
-        rebase(source_json("hello", "2.10-3", 1), &fixture.server.url()),
+        rebase(
+            source_json("hello", "2.10-3", 1),
+            &fixture.server.base_url()
+        ),
         "the publication must be Launchpad's entry, unchanged"
     );
     assert_eq!(report.json["lpcli"]["downloaded"], 2);
@@ -1293,10 +1251,14 @@ async fn package_download_reports_every_file_and_succeeds() {
 /// and the command then fails with `LpError::Partial` (exit 7).
 #[tokio::test]
 async fn package_download_partial_failure_is_partial_after_reporting() {
-    let fixture = DownloadFixture::new(&[
-        ("hello_2.10-3.dsc", Some("dsc")),
-        ("hello_2.10.orig.tar.gz", None),
-    ])
+    let server = MockServer::start_async().await;
+    let fixture = DownloadFixture::new(
+        &server,
+        &[
+            ("hello_2.10-3.dsc", Some("dsc")),
+            ("hello_2.10.orig.tar.gz", None),
+        ],
+    )
     .await;
     let (found, _) = fixture.download().await;
     let report = package_download_report(&found);
@@ -1337,7 +1299,8 @@ async fn package_download_partial_failure_is_partial_after_reporting() {
 /// 1), not a partial success. The report is still printed first.
 #[tokio::test]
 async fn package_download_with_every_file_failed_is_a_general_error() {
-    let fixture = DownloadFixture::new(&[("hello_2.10-3.dsc", None)]).await;
+    let server = MockServer::start_async().await;
+    let fixture = DownloadFixture::new(&server, &[("hello_2.10-3.dsc", None)]).await;
     let (found, _) = fixture.download().await;
     let report = package_download_report(&found);
     assert_eq!(report.json["lpcli"]["downloaded"], 0);
@@ -1355,11 +1318,15 @@ async fn package_download_with_every_file_failed_is_a_general_error() {
         "package_download_all_failed_json",
         fixture.stable_json(&report)
     );
+    for mock in &fixture.mocks {
+        mock.assert_async().await;
+    }
 }
 
 #[tokio::test]
 async fn package_download_without_files_succeeds_and_downloads_nothing() {
-    let fixture = DownloadFixture::new(&[]).await;
+    let server = MockServer::start_async().await;
+    let fixture = DownloadFixture::new(&server, &[]).await;
     let (found, announced) = fixture.download().await;
     assert!(!announced);
     assert!(package_download_result(&found).is_ok());
@@ -1371,13 +1338,16 @@ async fn package_download_without_files_succeeds_and_downloads_nothing() {
         "package_download_no_files_json",
         fixture.stable_json(&report)
     );
+    for mock in &fixture.mocks {
+        mock.assert_async().await;
+    }
 }
 
 #[tokio::test]
 async fn package_download_without_a_publication_is_not_found() {
-    let mut server = isolated_mock_server().await;
-    let search = mock_get(
-        &mut server,
+    let server = MockServer::start_async().await;
+    let search = mock_unsigned_get_json(
+        &server,
         "/ubuntu/+archive/primary",
         op("getPublishedSources"),
         &collection(vec![]),
@@ -1493,8 +1463,8 @@ fn changelog_fixture_text() -> String {
 
 #[tokio::test]
 async fn package_changelog_snapshots_default_truncate_and_render_modes() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let pub_val = rebase(
         source_json("unbound", "1.19.2-1ubuntu3.12", 18891390),
         &base,
@@ -1503,49 +1473,40 @@ async fn package_changelog_snapshots_default_truncate_and_render_modes() {
         format!("{base}/ubuntu/+archive/primary/+sourcepub/18891390/+files/changelog");
     let changelog_body = changelog_fixture_text();
 
-    let search_mock = server
-        .mock("GET", "/ubuntu/+archive/primary")
-        .match_query(Matcher::AllOf(vec![
-            op("getPublishedSources"),
-            Matcher::UrlEncoded("distro_series".into(), format!("{base}/ubuntu/noble")),
-            Matcher::UrlEncoded("source_name".into(), "unbound".into()),
-            Matcher::UrlEncoded("status".into(), "Published".into()),
-            Matcher::UrlEncoded("exact_match".into(), "true".into()),
-            Matcher::UrlEncoded("ws.size".into(), "1".into()),
-        ]))
-        .match_header("authorization", Matcher::Missing)
-        .with_header("content-type", "application/json")
-        .with_body(
-            json!({
-                "total_size": 1,
-                "start": 0,
-                "entries": [pub_val.clone()],
-            })
-            .to_string(),
-        )
-        .expect(3)
-        .create_async()
-        .await;
-    let url_mock = server
-        .mock("GET", "/ubuntu/+archive/primary/+sourcepub/18891390")
-        .match_query(op("changelogUrl"))
-        .match_header("authorization", Matcher::Missing)
-        .with_header("content-type", "application/json")
-        .with_body(Value::String(changelog_url.clone()).to_string())
-        .expect(3)
-        .create_async()
-        .await;
+    let search_mock = mock_unsigned_get_json(
+        &server,
+        "/ubuntu/+archive/primary",
+        |when| {
+            when.query_param("ws.op", "getPublishedSources")
+                .query_param("distro_series", format!("{base}/ubuntu/noble"))
+                .query_param("source_name", "unbound")
+                .query_param("status", "Published")
+                .query_param("exact_match", "true")
+                .query_param("ws.size", "1")
+        },
+        &json!({
+            "total_size": 1,
+            "start": 0,
+            "entries": [pub_val.clone()],
+        }),
+    )
+    .await;
+    let url_mock = mock_unsigned_get_json(
+        &server,
+        "/ubuntu/+archive/primary/+sourcepub/18891390",
+        op("changelogUrl"),
+        &Value::String(changelog_url.clone()),
+    )
+    .await;
     let text_mock = server
-        .mock(
-            "GET",
-            "/ubuntu/+archive/primary/+sourcepub/18891390/+files/changelog",
-        )
-        .match_header("authorization", Matcher::Missing)
-        .with_status(200)
-        .with_header("content-type", "text/x-debian-source-changelog")
-        .with_body(&changelog_body)
-        .expect(3)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path("/ubuntu/+archive/primary/+sourcepub/18891390/+files/changelog")
+                .header_missing("authorization");
+            then.status(200)
+                .header("content-type", "text/x-debian-source-changelog")
+                .body(&changelog_body);
+        })
         .await;
 
     let cmd_default = parsed(&[
@@ -1662,15 +1623,15 @@ async fn package_changelog_snapshots_default_truncate_and_render_modes() {
     assert!(plain_full.contains("1.19.2-1ubuntu3.6"), "{plain_full}");
     assert!(!plain_full.contains("Showing latest"), "{plain_full}");
 
-    search_mock.assert_async().await;
-    url_mock.assert_async().await;
-    text_mock.assert_async().await;
+    search_mock.assert_calls_async(3).await;
+    url_mock.assert_calls_async(3).await;
+    text_mock.assert_calls_async(3).await;
 }
 
 #[tokio::test]
 async fn package_changelog_supports_version_pocket_and_ppa() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let superseded_pub = rebase(
         entry(
             "source_package_publishing_history",
@@ -1710,61 +1671,61 @@ async fn package_changelog_supports_version_pocket_and_ppa() {
         &base,
     );
 
-    let ver_search = server
-        .mock("GET", "/ubuntu/+archive/primary")
-        .match_query(Matcher::AllOf(vec![
-            op("getPublishedSources"),
-            Matcher::UrlEncoded("distro_series".into(), format!("{base}/ubuntu/noble")),
-            Matcher::UrlEncoded("source_name".into(), "unbound".into()),
-            Matcher::UrlEncoded("version".into(), "1.19.2-1ubuntu3.10".into()),
-            Matcher::UrlEncoded("pocket".into(), "Security".into()),
-            Matcher::UrlEncoded("exact_match".into(), "true".into()),
-            Matcher::UrlEncoded("ws.size".into(), "1".into()),
-        ]))
-        .with_status(200)
-        .with_body(json!({ "total_size": 1, "start": 0, "entries": [superseded_pub] }).to_string())
-        .create_async()
-        .await;
-    let ver_url = mock_get(
-        &mut server,
+    let ver_search = mock_get_json_when(
+        &server,
+        "/ubuntu/+archive/primary",
+        |when| {
+            when.query_param("ws.op", "getPublishedSources")
+                .query_param("distro_series", format!("{base}/ubuntu/noble"))
+                .query_param("source_name", "unbound")
+                .query_param("version", "1.19.2-1ubuntu3.10")
+                .query_param("pocket", "Security")
+                .query_param("exact_match", "true")
+                .query_param("ws.size", "1")
+        },
+        &json!({ "total_size": 1, "start": 0, "entries": [superseded_pub] }),
+    )
+    .await;
+    let ver_url = mock_unsigned_get_json(
+        &server,
         "/ubuntu/+archive/primary/+sourcepub/18817934",
         op("changelogUrl"),
         &Value::String(format!("{base}/files/unbound-superseded-cl")),
     )
     .await;
     let ver_text = server
-        .mock("GET", "/files/unbound-superseded-cl")
-        .with_status(200)
-        .with_body("unbound (1.19.2-1ubuntu3.10) noble-security; urgency=medium\n\n  * Old fix.\n\n -- Maint <m@ubuntu.com>  Mon, 12 Oct 2026 09:00:00 +0000\n")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/files/unbound-superseded-cl");
+            then.status(200).body("unbound (1.19.2-1ubuntu3.10) noble-security; urgency=medium\n\n  * Old fix.\n\n -- Maint <m@ubuntu.com>  Mon, 12 Oct 2026 09:00:00 +0000\n");
+        })
         .await;
 
     // PPA lookup without --series infers series from publication's distro_series_link.
-    let ppa_search = mock_get(
-        &mut server,
+    let ppa_search = mock_unsigned_get_json(
+        &server,
         "/~mozillateam/+archive/ubuntu/ppa",
-        Matcher::AllOf(vec![
-            op("getPublishedSources"),
-            Matcher::UrlEncoded("source_name".into(), "firefox".into()),
-            Matcher::UrlEncoded("status".into(), "Published".into()),
-            Matcher::UrlEncoded("exact_match".into(), "true".into()),
-            Matcher::UrlEncoded("ws.size".into(), "1".into()),
-        ]),
+        |when| {
+            when.query_param("ws.op", "getPublishedSources")
+                .query_param("source_name", "firefox")
+                .query_param("status", "Published")
+                .query_param("exact_match", "true")
+                .query_param("ws.size", "1")
+        },
         &json!({ "total_size": 1, "start": 0, "entries": [ppa_pub] }),
     )
     .await;
-    let ppa_url = mock_get(
-        &mut server,
+    let ppa_url = mock_unsigned_get_json(
+        &server,
         "/~mozillateam/+archive/ubuntu/ppa/+sourcepub/55",
         op("changelogUrl"),
         &Value::String(format!("{base}/files/firefox-ppa-cl")),
     )
     .await;
     let ppa_text = server
-        .mock("GET", "/files/firefox-ppa-cl")
-        .with_status(200)
-        .with_body("firefox (160.0-1~mt1) noble; urgency=medium\n\n  * PPA build.\n\n -- Mozilla Team <team@ubuntu.com>  Mon, 12 Oct 2026 09:00:00 +0000\n")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/files/firefox-ppa-cl");
+            then.status(200).body("firefox (160.0-1~mt1) noble; urgency=medium\n\n  * PPA build.\n\n -- Mozilla Team <team@ubuntu.com>  Mon, 12 Oct 2026 09:00:00 +0000\n");
+        })
         .await;
 
     let report_ver = run(
@@ -1819,19 +1780,19 @@ async fn package_changelog_supports_version_pocket_and_ppa() {
 
 #[tokio::test]
 async fn package_changelog_errors_and_nonstandard_fallback() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let client = mock_read_client(&server, false);
 
     // 1. Missing publication -> LocalNotFound (exit 4).
-    let empty_mock = mock_get(
-        &mut server,
+    let empty_mock = mock_unsigned_get_json(
+        &server,
         "/ubuntu/+archive/primary",
-        Matcher::AllOf(vec![
-            op("getPublishedSources"),
-            Matcher::UrlEncoded("distro_series".into(), format!("{base}/ubuntu/noble")),
-            Matcher::UrlEncoded("source_name".into(), "missingpkg".into()),
-        ]),
+        |when| {
+            when.query_param("ws.op", "getPublishedSources")
+                .query_param("distro_series", format!("{base}/ubuntu/noble"))
+                .query_param("source_name", "missingpkg")
+        },
         &json!({ "total_size": 0, "start": 0, "entries": [] }),
     )
     .await;
@@ -1852,23 +1813,23 @@ async fn package_changelog_errors_and_nonstandard_fallback() {
 
     // 2. changelogUrl returning null -> LocalNotFound (exit 4).
     let pub_val = rebase(source_json("nolog", "1.0-1", 42), &base);
-    let pub_mock = mock_get(
-        &mut server,
+    let pub_mock = mock_unsigned_get_json(
+        &server,
         "/ubuntu/+archive/primary",
-        Matcher::AllOf(vec![
-            op("getPublishedSources"),
-            Matcher::UrlEncoded("source_name".into(), "nolog".into()),
-        ]),
+        |when| {
+            when.query_param("ws.op", "getPublishedSources")
+                .query_param("source_name", "nolog")
+        },
         &json!({ "total_size": 1, "start": 0, "entries": [pub_val] }),
     )
     .await;
-    let null_url_mock = server
-        .mock("GET", "/ubuntu/+archive/primary/+sourcepub/42")
-        .match_query(op("changelogUrl"))
-        .with_status(200)
-        .with_body("null")
-        .create_async()
-        .await;
+    let null_url_mock = mock_get_json_when(
+        &server,
+        "/ubuntu/+archive/primary/+sourcepub/42",
+        op("changelogUrl"),
+        &Value::Null,
+    )
+    .await;
     let Command::Package(cmd_nolog) = parsed(&[
         "package",
         "changelog",
@@ -1890,28 +1851,29 @@ async fn package_changelog_errors_and_nonstandard_fallback() {
 
     // 3. Unparseable non-standard changelog text falls back gracefully instead of failing.
     let weird_pub = rebase(source_json("weirdlog", "1.0-1", 43), &base);
-    let weird_mock = mock_get(
-        &mut server,
+    let weird_mock = mock_unsigned_get_json(
+        &server,
         "/ubuntu/+archive/primary",
-        Matcher::AllOf(vec![
-            op("getPublishedSources"),
-            Matcher::UrlEncoded("source_name".into(), "weirdlog".into()),
-        ]),
+        |when| {
+            when.query_param("ws.op", "getPublishedSources")
+                .query_param("source_name", "weirdlog")
+        },
         &json!({ "total_size": 1, "start": 0, "entries": [weird_pub] }),
     )
     .await;
-    let weird_url_mock = mock_get(
-        &mut server,
+    let weird_url_mock = mock_unsigned_get_json(
+        &server,
         "/ubuntu/+archive/primary/+sourcepub/43",
         op("changelogUrl"),
         &Value::String(format!("{base}/files/weird-cl")),
     )
     .await;
     let weird_text_mock = server
-        .mock("GET", "/files/weird-cl")
-        .with_status(200)
-        .with_body("Custom non-debian release notes\nLine 2\n")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/files/weird-cl");
+            then.status(200)
+                .body("Custom non-debian release notes\nLine 2\n");
+        })
         .await;
 
     let report_weird = run(
@@ -1946,8 +1908,8 @@ async fn package_changelog_errors_and_nonstandard_fallback() {
 
 #[tokio::test]
 async fn package_changelog_ppa_surfaces_clear_error_when_changelog_url_requires_auth() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let client = mock_read_client(&server, false);
     let mut ppa_pub = rebase(source_json("privpkg", "1.2-1~ppa1", 77), &base);
     ppa_pub["archive_link"] = Value::String(format!("{base}/~secretteam/+archive/ubuntu/private"));
@@ -1955,27 +1917,28 @@ async fn package_changelog_ppa_surfaces_clear_error_when_changelog_url_requires_
         "{base}/~secretteam/+archive/ubuntu/private/+sourcepub/77"
     ));
 
-    let ppa_search = mock_get(
-        &mut server,
+    let ppa_search = mock_unsigned_get_json(
+        &server,
         "/~secretteam/+archive/ubuntu/private",
-        Matcher::AllOf(vec![
-            op("getPublishedSources"),
-            Matcher::UrlEncoded("source_name".into(), "privpkg".into()),
-        ]),
+        |when| {
+            when.query_param("ws.op", "getPublishedSources")
+                .query_param("source_name", "privpkg")
+        },
         &json!({ "total_size": 1, "start": 0, "entries": [ppa_pub] }),
     )
     .await;
-    let ppa_url = mock_get(
-        &mut server,
+    let ppa_url = mock_unsigned_get_json(
+        &server,
         "/~secretteam/+archive/ubuntu/private/+sourcepub/77",
         op("changelogUrl"),
         &Value::String(format!("{base}/files/private-cl")),
     )
     .await;
     let not_found_cl = server
-        .mock("GET", "/files/private-cl")
-        .with_status(404)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/files/private-cl");
+            then.status(404).up_to_n_times(1);
+        })
         .await;
 
     let Command::Package(cmd_404) = parsed(&[
@@ -1996,10 +1959,10 @@ async fn package_changelog_ppa_surfaces_clear_error_when_changelog_url_requires_
     assert!(msg_404.contains("~secretteam/private"), "{msg_404}");
 
     let forbidden_cl = server
-        .mock("GET", "/files/private-cl")
-        .with_status(403)
-        .with_body("Authentication required")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/files/private-cl");
+            then.status(403).body("Authentication required");
+        })
         .await;
     let Command::Package(cmd_403) = parsed(&[
         "package",
@@ -2022,8 +1985,8 @@ async fn package_changelog_ppa_surfaces_clear_error_when_changelog_url_requires_
     assert!(msg_403.contains("private PPAs"), "{msg_403}");
     assert!(msg_403.contains("~secretteam/private"), "{msg_403}");
 
-    ppa_search.expect_at_least(2).assert_async().await;
-    ppa_url.expect_at_least(2).assert_async().await;
+    assert_calls_at_least(&ppa_search, 2).await;
+    assert_calls_at_least(&ppa_url, 2).await;
     not_found_cl.assert_async().await;
     forbidden_cl.assert_async().await;
 }
@@ -2063,8 +2026,8 @@ fn project_series_json(name: &str) -> Value {
 
 #[tokio::test]
 async fn project_commands_print_launchpad_json() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let project = rebase(
         entry(
             "project",
@@ -2108,44 +2071,14 @@ async fn project_commands_print_launchpad_json() {
         &base,
     );
     let mocks = [
-        mock_get(&mut server, "/launchpad", Matcher::Missing, &project).await,
-        mock_get(&mut server, "/projects", op("search"), &search).await,
-        mock_get(
-            &mut server,
-            "/launchpad/all_milestones",
-            Matcher::Missing,
-            &milestones,
-        )
-        .await,
-        mock_get(
-            &mut server,
-            "/launchpad/active_milestones",
-            Matcher::Missing,
-            &active,
-        )
-        .await,
-        mock_get(
-            &mut server,
-            "/launchpad/+milestone/1.0",
-            Matcher::Missing,
-            &milestone,
-        )
-        .await,
-        mock_get(&mut server, "/launchpad/trunk", Matcher::Missing, &series).await,
-        mock_get(
-            &mut server,
-            "/launchpad/series",
-            Matcher::Missing,
-            &all_series,
-        )
-        .await,
-        mock_get(
-            &mut server,
-            "/launchpad/trunk/releases",
-            Matcher::Missing,
-            &releases,
-        )
-        .await,
+        mock_unsigned_get_json(&server, "/launchpad", no_query, &project).await,
+        mock_unsigned_get_json(&server, "/projects", op("search"), &search).await,
+        mock_unsigned_get_json(&server, "/launchpad/all_milestones", no_query, &milestones).await,
+        mock_unsigned_get_json(&server, "/launchpad/active_milestones", no_query, &active).await,
+        mock_unsigned_get_json(&server, "/launchpad/+milestone/1.0", no_query, &milestone).await,
+        mock_unsigned_get_json(&server, "/launchpad/trunk", no_query, &series).await,
+        mock_unsigned_get_json(&server, "/launchpad/series", no_query, &all_series).await,
+        mock_unsigned_get_json(&server, "/launchpad/trunk/releases", no_query, &releases).await,
     ];
     let entries: [(&str, &[&str], &Value); 3] = [
         (
@@ -2213,7 +2146,7 @@ async fn project_commands_print_launchpad_json() {
     let report = run(&server, &["project", "milestones", "-p", "launchpad"]).await;
     insta::assert_snapshot!("project_milestones_tsv", render(&report, OutputMode::Tsv));
     for mock in mocks {
-        mock.expect_at_least(1).assert_async().await;
+        assert_calls_at_least(&mock, 1).await;
     }
 }
 
@@ -2239,8 +2172,8 @@ fn cve_json(sequence: &str, title: &str) -> Value {
 
 #[tokio::test]
 async fn cve_commands_print_launchpad_json() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let cve = rebase(cve_json("2024-1234", "Curl overflow"), &base);
     let linked = rebase(
         collection(vec![cve_json("2024-1234", "Curl overflow")]),
@@ -2255,20 +2188,20 @@ async fn cve_commands_print_launchpad_json() {
         &base,
     );
     let mocks = [
-        mock_get(&mut server, "/bugs/cve/2024-1234", Matcher::Missing, &cve).await,
-        mock_get(&mut server, "/bugs/1/cves", Matcher::Missing, &linked).await,
+        mock_unsigned_get_json(&server, "/bugs/cve/2024-1234", no_query, &cve).await,
+        mock_unsigned_get_json(&server, "/bugs/1/cves", no_query, &linked).await,
     ];
-    let search = server
-        .mock("GET", "/bugs/cve")
-        .match_query(Matcher::AllOf(vec![
-            op("advancedSearch"),
-            Matcher::UrlEncoded("in_distribution".into(), format!("{base}/ubuntu")),
-            Matcher::UrlEncoded("limit".into(), "25".into()),
-        ]))
-        .with_body(search_page.to_string())
-        .expect(2)
-        .create_async()
-        .await;
+    let search = mock_get_json_when(
+        &server,
+        "/bugs/cve",
+        |when| {
+            when.query_param("ws.op", "advancedSearch")
+                .query_param("in_distribution", format!("{base}/ubuntu"))
+                .query_param("limit", "25")
+        },
+        &search_page,
+    )
+    .await;
 
     let report = run(&server, &["cve", "show", "-s", "2024-1234"]).await;
     assert_eq!(report.json, cve);
@@ -2298,7 +2231,7 @@ async fn cve_commands_print_launchpad_json() {
     for mock in mocks {
         mock.assert_async().await;
     }
-    search.assert_async().await;
+    search.assert_calls_async(2).await;
 }
 
 #[test]
@@ -2341,8 +2274,8 @@ fn spec_json(name: &str) -> Value {
 
 #[tokio::test]
 async fn spec_commands_print_launchpad_json() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let spec = rebase(spec_json("a-spec"), &base);
     let valid = rebase(collection(vec![spec_json("a-spec")]), &base);
     let all = rebase(
@@ -2350,27 +2283,9 @@ async fn spec_commands_print_launchpad_json() {
         &base,
     );
     let mocks = [
-        mock_get(
-            &mut server,
-            "/launchpad/+spec/a-spec",
-            Matcher::Missing,
-            &spec,
-        )
-        .await,
-        mock_get(
-            &mut server,
-            "/launchpad/valid_specifications",
-            Matcher::Missing,
-            &valid,
-        )
-        .await,
-        mock_get(
-            &mut server,
-            "/launchpad/all_specifications",
-            Matcher::Missing,
-            &all,
-        )
-        .await,
+        mock_unsigned_get_json(&server, "/launchpad/+spec/a-spec", no_query, &spec).await,
+        mock_unsigned_get_json(&server, "/launchpad/valid_specifications", no_query, &valid).await,
+        mock_unsigned_get_json(&server, "/launchpad/all_specifications", no_query, &all).await,
     ];
     let report = run(
         &server,
@@ -2424,8 +2339,8 @@ fn question_json(id: u64, title: &str) -> Value {
 
 #[tokio::test]
 async fn question_commands_print_launchpad_json() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let question = rebase(question_json(7, "Install help"), &base);
     let search = rebase(
         collection(vec![
@@ -2462,34 +2377,28 @@ async fn question_commands_print_launchpad_json() {
         &base,
     );
     let mocks = [
-        mock_get(
-            &mut server,
+        mock_unsigned_get_json(
+            &server,
             "/questions",
-            Matcher::AllOf(vec![
-                op("getByID"),
-                Matcher::UrlEncoded("question_id".into(), "7".into()),
-            ]),
+            |when| {
+                when.query_param("ws.op", "getByID")
+                    .query_param("question_id", "7")
+            },
             &question,
         )
         .await,
-        mock_get(
-            &mut server,
+        mock_unsigned_get_json(
+            &server,
             "/ubuntu",
-            Matcher::AllOf(vec![
-                op("searchQuestions"),
-                Matcher::UrlEncoded("search_text".into(), "help".into()),
-                Matcher::UrlEncoded("status".into(), "Open".into()),
-            ]),
+            |when| {
+                when.query_param("ws.op", "searchQuestions")
+                    .query_param("search_text", "help")
+                    .query_param("status", "Open")
+            },
             &search,
         )
         .await,
-        mock_get(
-            &mut server,
-            "/ubuntu/+question/7/messages",
-            Matcher::Missing,
-            &messages,
-        )
-        .await,
+        mock_unsigned_get_json(&server, "/ubuntu/+question/7/messages", no_query, &messages).await,
     ];
     let report = run(&server, &["question", "show", "-q", "7"]).await;
     assert_eq!(report.json, question);
@@ -2535,8 +2444,8 @@ async fn question_commands_print_launchpad_json() {
 
 #[tokio::test]
 async fn translation_commands_print_launchpad_json() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let queue = rebase(
         collection(vec![entry(
             "translation_import_queue_entry",
@@ -2567,15 +2476,15 @@ async fn translation_commands_print_launchpad_json() {
         &base,
     );
     let mocks = [
-        mock_get(
-            &mut server,
+        mock_unsigned_get_json(
+            &server,
             "/ubuntu/noble",
             op("getTranslationImportQueueEntries"),
             &queue,
         )
         .await,
-        mock_get(
-            &mut server,
+        mock_unsigned_get_json(
+            &server,
             "/ubuntu/noble",
             op("getTranslationTemplates"),
             &templates,
@@ -2612,15 +2521,10 @@ async fn translation_commands_print_launchpad_json() {
 
 #[tokio::test]
 async fn empty_lists_print_an_empty_collection_and_message() {
-    let mut server = isolated_mock_server().await;
+    let server = MockServer::start_async().await;
     let empty = json!({"total_size": 0, "start": 0, "entries": []});
-    let mock = mock_get(
-        &mut server,
-        "/launchpad/valid_specifications",
-        Matcher::Missing,
-        &empty,
-    )
-    .await;
+    let mock =
+        mock_unsigned_get_json(&server, "/launchpad/valid_specifications", no_query, &empty).await;
     let report = run(&server, &["spec", "list", "-t", "launchpad"]).await;
     assert_eq!(report.json, empty);
     assert_eq!(render(&report, OutputMode::Plain), "No specs found.\n");
@@ -2633,30 +2537,27 @@ async fn empty_lists_print_an_empty_collection_and_message() {
 
 #[tokio::test]
 async fn fetched_collections_merge_pages_and_omit_the_continuation_link() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
-    let first = server
-        .mock("GET", "/launchpad/series")
-        .match_query(Matcher::Missing)
-        .with_body(
-            json!({
-                "total_size": 2,
-                "start": 0,
-                "entries": [rebase(project_series_json("trunk"), &base)],
-                "next_collection_link": format!("{base}/launchpad/series?ws.start=1&ws.size=1"),
-            })
-            .to_string(),
-        )
-        .create_async()
-        .await;
-    let second = server
-        .mock("GET", "/launchpad/series")
-        .match_query(Matcher::UrlEncoded("ws.start".into(), "1".into()))
-        .with_body(
-            json!({"start": 1, "entries": [rebase(project_series_json("2.0"), &base)]}).to_string(),
-        )
-        .create_async()
-        .await;
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
+    let first = mock_get_json_when(
+        &server,
+        "/launchpad/series",
+        no_query,
+        &json!({
+            "total_size": 2,
+            "start": 0,
+            "entries": [rebase(project_series_json("trunk"), &base)],
+            "next_collection_link": format!("{base}/launchpad/series?ws.start=1&ws.size=1"),
+        }),
+    )
+    .await;
+    let second = mock_get_json_when(
+        &server,
+        "/launchpad/series",
+        |when| when.query_param("ws.start", "1"),
+        &json!({"start": 1, "entries": [rebase(project_series_json("2.0"), &base)]}),
+    )
+    .await;
     let report = run(&server, &["project", "list-series", "-p", "launchpad"]).await;
     assert_eq!(
         report.json,
@@ -2676,12 +2577,12 @@ async fn fetched_collections_merge_pages_and_omit_the_continuation_link() {
 
 #[tokio::test]
 async fn launchpad_errors_propagate_with_their_exit_codes() {
-    let mut server = isolated_mock_server().await;
+    let server = MockServer::start_async().await;
     let missing = server
-        .mock("GET", "/~nobody")
-        .with_status(404)
-        .with_body("Object: <Person>, name: 'nobody'")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/~nobody");
+            then.status(404).body("Object: <Person>, name: 'nobody'");
+        })
         .await;
     let client = mock_read_client(&server, false);
     let Command::Person(cmd) = parsed(&["person", "show", "-n", "nobody"]) else {

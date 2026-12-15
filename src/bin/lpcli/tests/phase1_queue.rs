@@ -12,44 +12,15 @@
 //!
 //! Snapshots redact mock-server URLs, temporary paths, and timestamps.
 
+use super::mock_support::{LP, assert_calls_at_least, mock_get_json_when, rebase, stable};
 #[allow(unused_imports)]
 use super::*;
 use crate::output::tests::{assert_plain_invariants, assert_tsv_invariants};
+#[cfg(feature = "authentication")]
+use httpmock::Method::POST;
+use httpmock::{Method::GET, Mock, MockServer, When};
 use lpcli::error::LpError;
-use mockito::Matcher;
 use serde_json::{Value, json};
-
-const LP: &str = "https://api.launchpad.net/devel";
-
-/// Replace the production API root in every string, so links in mocked
-/// bodies point at the mock server.
-fn rebase(value: Value, base: &str) -> Value {
-    match value {
-        Value::String(text) => Value::String(text.replace(LP, base)),
-        Value::Array(values) => values.into_iter().map(|v| rebase(v, base)).collect(),
-        Value::Object(map) => map
-            .into_iter()
-            .map(|(key, value)| (key, rebase(value, base)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-        other => other,
-    }
-}
-
-/// The JSON with the mock-server URL replaced by the production API root,
-/// so snapshots do not depend on the server's port.
-fn stable(value: &Value, base: &str) -> Value {
-    match value {
-        Value::String(text) => Value::String(text.replace(base, LP)),
-        Value::Array(values) => values.iter().map(|v| stable(v, base)).collect(),
-        Value::Object(map) => map
-            .iter()
-            .map(|(key, value)| (key.clone(), stable(value, base)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-        other => other.clone(),
-    }
-}
 
 macro_rules! assert_json_report {
     ($name:expr, $value:expr) => {
@@ -107,14 +78,12 @@ fn noble_archive(client: &LaunchpadClient) -> QueueArchive {
     resolve_queue_archive(client, "ubuntu", None, None).unwrap()
 }
 
-fn uploads_query(archive: &QueueArchive, name: &str, status: &str) -> Matcher {
-    Matcher::AllOf(vec![
-        Matcher::UrlEncoded("ws.op".into(), "getPackageUploads".into()),
-        Matcher::UrlEncoded("archive".into(), archive.api_url.clone()),
-        Matcher::UrlEncoded("name".into(), name.into()),
-        Matcher::UrlEncoded("status".into(), status.into()),
-        Matcher::UrlEncoded("exact_match".into(), "true".into()),
-    ])
+fn with_uploads_query(when: When, archive: &QueueArchive, name: &str, status: &str) -> When {
+    when.query_param("ws.op", "getPackageUploads")
+        .query_param("archive", &archive.api_url)
+        .query_param("name", name)
+        .query_param("status", status)
+        .query_param("exact_match", "true")
 }
 
 fn queue_command(argv: &[&str]) -> QueueCommand {
@@ -194,8 +163,8 @@ fn quiet_is_accepted_for_accept_and_reject_and_rejected_for_reads() {
 
 #[tokio::test]
 async fn queue_search_prints_the_launchpad_page_and_keeps_the_continuation() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let client = mock_read_client(&server, false);
     let archive = noble_archive(&client);
     let body = json!({
@@ -207,19 +176,19 @@ async fn queue_search_prints_the_launchpad_page_and_keeps_the_continuation() {
         ],
         "next_collection_link": format!("{base}/ubuntu/noble?ws.op=getPackageUploads&ws.size=2&memo=2&ws.start=2"),
     });
-    let mock = server
-        .mock("GET", "/ubuntu/noble")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getPackageUploads".into()),
-            Matcher::UrlEncoded("archive".into(), archive.api_url.clone()),
-            Matcher::UrlEncoded("status".into(), "New".into()),
-            Matcher::UrlEncoded("pocket".into(), "Proposed".into()),
-            Matcher::UrlEncoded("ws.size".into(), "2".into()),
-        ]))
-        .with_body(body.to_string())
-        .expect(1)
-        .create_async()
-        .await;
+    let mock = mock_get_json_when(
+        &server,
+        "/ubuntu/noble",
+        |when| {
+            when.query_param("ws.op", "getPackageUploads")
+                .query_param("archive", &archive.api_url)
+                .query_param("status", "New")
+                .query_param("pocket", "Proposed")
+                .query_param("ws.size", "2")
+        },
+        &body,
+    )
+    .await;
 
     let search = queue_search(
         &client,
@@ -255,26 +224,26 @@ async fn queue_search_prints_the_launchpad_page_and_keeps_the_continuation() {
 
 #[tokio::test]
 async fn queue_search_resolves_the_development_series_and_shows_the_ppa() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let client = mock_read_client(&server, true);
     let ppa = parse_ppa_ref("owner/test").unwrap();
     let archive = resolve_queue_archive(&client, "ubuntu", None, Some(&ppa)).unwrap();
-    let distro = server
-        .mock("GET", "/ubuntu")
-        .with_body(json!({"current_series_link": format!("{base}/ubuntu/tenacious")}).to_string())
-        .create_async()
-        .await;
+    let distro = mock_get_json_when(
+        &server,
+        "/ubuntu",
+        |when| when,
+        &json!({"current_series_link": format!("{base}/ubuntu/tenacious")}),
+    )
+    .await;
     let body = json!({"total_size": 0, "start": 0, "entries": []});
-    let uploads = server
-        .mock("GET", "/ubuntu/tenacious")
-        .match_query(Matcher::UrlEncoded(
-            "archive".into(),
-            archive.api_url.clone(),
-        ))
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let uploads = mock_get_json_when(
+        &server,
+        "/ubuntu/tenacious",
+        |when| when.query_param("archive", &archive.api_url),
+        &body,
+    )
+    .await;
     let search = queue_search(
         &client,
         None,
@@ -319,8 +288,8 @@ fn binary_json(name: &str, arch: &str) -> Value {
 
 #[tokio::test]
 async fn queue_info_is_an_lpcli_object_with_upload_binaries_and_rejection_logs() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let client = mock_read_client(&server, false);
     let archive = noble_archive(&client);
     let skipped = rebase(
@@ -331,12 +300,13 @@ async fn queue_info_is_an_lpcli_object_with_upload_binaries_and_rejection_logs()
         upload_json(3, "curl", "8.5.0-2ubuntu10", "amd64", "Rejected"),
         &base,
     );
-    let uploads = server
-        .mock("GET", "/ubuntu/noble")
-        .match_query(uploads_query(&archive, "curl", "Rejected"))
-        .with_body(json!({"total_size": 2, "start": 0, "entries": [skipped, upload]}).to_string())
-        .create_async()
-        .await;
+    let uploads = mock_get_json_when(
+        &server,
+        "/ubuntu/noble",
+        |when| with_uploads_query(when, &archive, "curl", "Rejected"),
+        &json!({"total_size": 2, "start": 0, "entries": [skipped, upload]}),
+    )
+    .await;
     let log = json!({
         "self_link": format!("{base}/ubuntu/noble/+upload/3/logs/1"),
         "resource_type_link": format!("{base}/#package_upload_log"),
@@ -347,25 +317,25 @@ async fn queue_info_is_an_lpcli_object_with_upload_binaries_and_rejection_logs()
         "comment": "Needs a bug reference.",
         "date_created": "2026-04-06T07:08:09.012345+00:00",
     });
-    let logs = server
-        .mock("GET", "/ubuntu/noble/+upload/3/logs")
-        .with_body(json!({"total_size": 1, "start": 0, "entries": [log]}).to_string())
-        .create_async()
-        .await;
+    let logs = mock_get_json_when(
+        &server,
+        "/ubuntu/noble/+upload/3/logs",
+        |when| when,
+        &json!({"total_size": 1, "start": 0, "entries": [log]}),
+    )
+    .await;
     let binaries_body = json!([
         binary_json("curl", "amd64"),
         binary_json("libcurl4t64", "amd64"),
         binary_json("curl-dbgsym", "amd64"),
     ]);
-    let binaries = server
-        .mock("GET", "/ubuntu/noble/+upload/3")
-        .match_query(Matcher::UrlEncoded(
-            "ws.op".into(),
-            "getBinaryProperties".into(),
-        ))
-        .with_body(binaries_body.to_string())
-        .create_async()
-        .await;
+    let binaries = mock_get_json_when(
+        &server,
+        "/ubuntu/noble/+upload/3",
+        |when| when.query_param("ws.op", "getBinaryProperties"),
+        &binaries_body,
+    )
+    .await;
 
     let info = queue_info(
         &client,
@@ -421,29 +391,28 @@ async fn queue_info_is_an_lpcli_object_with_upload_binaries_and_rejection_logs()
 
 #[tokio::test]
 async fn queue_info_for_a_source_upload_has_no_logs_member() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let client = mock_read_client(&server, false);
     let archive = noble_archive(&client);
     let upload = rebase(
         upload_json(1, "curl", "8.5.0-2ubuntu10", "source", "New"),
         &base,
     );
-    let uploads = server
-        .mock("GET", "/ubuntu/noble")
-        .match_query(uploads_query(&archive, "curl", "New"))
-        .with_body(json!({"start": 0, "entries": [upload]}).to_string())
-        .create_async()
-        .await;
-    let binaries = server
-        .mock("GET", "/ubuntu/noble/+upload/1")
-        .match_query(Matcher::UrlEncoded(
-            "ws.op".into(),
-            "getBinaryProperties".into(),
-        ))
-        .with_body("[]")
-        .create_async()
-        .await;
+    let uploads = mock_get_json_when(
+        &server,
+        "/ubuntu/noble",
+        |when| with_uploads_query(when, &archive, "curl", "New"),
+        &json!({"start": 0, "entries": [upload]}),
+    )
+    .await;
+    let binaries = mock_get_json_when(
+        &server,
+        "/ubuntu/noble/+upload/1",
+        |when| when.query_param("ws.op", "getBinaryProperties"),
+        &json!([]),
+    )
+    .await;
     let info = queue_info(
         &client,
         "curl",
@@ -473,12 +442,12 @@ async fn queue_info_for_a_source_upload_has_no_logs_member() {
 // ---------------------------------------------------------------------------
 
 /// Mock an upload with two source files; `fail` makes the second 404.
-async fn mock_download(
-    server: &mut mockito::Server,
+async fn mock_download<'a>(
+    server: &'a MockServer,
     archive: &QueueArchive,
     fail: &[&str],
-) -> (Vec<mockito::Mock>, Value) {
-    let base = server.url();
+) -> (Vec<Mock<'a>>, Value) {
+    let base = server.base_url();
     let upload = rebase(
         upload_json(1, "curl", "8.5.0-2ubuntu10", "source", "New"),
         &base,
@@ -488,40 +457,47 @@ async fn mock_download(
         format!("{base}/files/curl_8.5.0.orig.tar.gz"),
     ]);
     let mut mocks = vec![
-        server
-            .mock("GET", "/ubuntu/noble")
-            .match_query(uploads_query(archive, "curl", "New"))
-            .with_body(json!({"start": 0, "entries": [upload]}).to_string())
-            .create_async()
-            .await,
-        server
-            .mock("GET", "/ubuntu/noble/+upload/1")
-            .match_query(Matcher::UrlEncoded("ws.op".into(), "sourceFileUrls".into()))
-            .with_body(urls.to_string())
-            .create_async()
-            .await,
+        mock_get_json_when(
+            server,
+            "/ubuntu/noble",
+            |when| with_uploads_query(when, archive, "curl", "New"),
+            &json!({"start": 0, "entries": [upload]}),
+        )
+        .await,
+        mock_get_json_when(
+            server,
+            "/ubuntu/noble/+upload/1",
+            |when| when.query_param("ws.op", "sourceFileUrls"),
+            &urls,
+        )
+        .await,
     ];
     for file in ["curl_8.5.0-2ubuntu10.dsc", "curl_8.5.0.orig.tar.gz"] {
+        let should_fail = fail.contains(&file);
         let mock = server
-            .mock("GET", format!("/files/{file}").as_str())
-            .match_header("authorization", Matcher::Missing);
-        let mock = if fail.contains(&file) {
-            mock.with_status(404).with_body("Not found")
-        } else {
-            mock.with_body(format!("contents of {file}"))
-        };
-        mocks.push(mock.create_async().await);
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path(format!("/files/{file}"))
+                    .header_missing("authorization");
+                if should_fail {
+                    then.status(404).body("Not found");
+                } else {
+                    then.status(200).body(format!("contents of {file}"));
+                }
+            })
+            .await;
+        mocks.push(mock);
     }
     (mocks, urls)
 }
 
 #[tokio::test]
 async fn queue_download_is_an_lpcli_object_and_succeeds_when_every_file_downloads() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let client = mock_read_client(&server, false);
     let archive = noble_archive(&client);
-    let (mocks, urls) = mock_download(&mut server, &archive, &[]).await;
+    let (mocks, urls) = mock_download(&server, &archive, &[]).await;
     let dir = tempfile::tempdir().unwrap();
 
     let target = queue_download_target(
@@ -567,11 +543,11 @@ async fn queue_download_is_an_lpcli_object_and_succeeds_when_every_file_download
 
 #[tokio::test]
 async fn queue_download_partial_failures_return_partial_after_printing() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let client = mock_read_client(&server, false);
     let archive = noble_archive(&client);
-    let (mocks, _) = mock_download(&mut server, &archive, &["curl_8.5.0.orig.tar.gz"]).await;
+    let (mocks, _) = mock_download(&server, &archive, &["curl_8.5.0.orig.tar.gz"]).await;
     let dir = tempfile::tempdir().unwrap();
 
     let err = handle_queue_download(
@@ -627,16 +603,18 @@ async fn queue_download_partial_failures_return_partial_after_printing() {
     assert!(plain.contains("Error: curl_8.5.0.orig.tar.gz: "), "{plain}");
     assert!(plain.contains("1 file(s) downloaded from ubuntu/noble, 1 failed."));
     assert_json_report!("queue_download_partial_json", stable(&report.json, &base));
-    drop(mocks);
+    for mock in mocks {
+        assert_calls_at_least(&mock, 1).await;
+    }
 }
 
 #[tokio::test]
 async fn queue_download_where_every_file_fails_is_a_general_error() {
-    let mut server = isolated_mock_server().await;
+    let server = MockServer::start_async().await;
     let client = mock_read_client(&server, false);
     let archive = noble_archive(&client);
-    let (_mocks, _) = mock_download(
-        &mut server,
+    let (mocks, _) = mock_download(
+        &server,
         &archive,
         &["curl_8.5.0-2ubuntu10.dsc", "curl_8.5.0.orig.tar.gz"],
     )
@@ -658,19 +636,23 @@ async fn queue_download_where_every_file_fails_is_a_general_error() {
     .unwrap_err();
     assert!(matches!(err, LpError::Other(_)), "{err:?}");
     assert_eq!(err.exit_code(), 1);
+    for mock in mocks {
+        mock.assert_async().await;
+    }
 }
 
 #[tokio::test]
 async fn queue_download_of_a_missing_upload_is_not_found() {
-    let mut server = isolated_mock_server().await;
+    let server = MockServer::start_async().await;
     let client = mock_read_client(&server, false);
     let archive = noble_archive(&client);
-    let uploads = server
-        .mock("GET", "/ubuntu/noble")
-        .match_query(uploads_query(&archive, "curl", "New"))
-        .with_body(r#"{"start": 0, "entries": []}"#)
-        .create_async()
-        .await;
+    let uploads = mock_get_json_when(
+        &server,
+        "/ubuntu/noble",
+        |when| with_uploads_query(when, &archive, "curl", "New"),
+        &json!({"start": 0, "entries": []}),
+    )
+    .await;
     let err = handle_queue_download(
         &Output::fixed(OutputMode::Json, false, 100),
         &client,
@@ -695,13 +677,13 @@ async fn queue_download_of_a_missing_upload_is_not_found() {
 
 /// Mock finding upload 1, the queue operation, and the read-back.
 #[cfg(feature = "authentication")]
-async fn mock_mutation(
-    server: &mut mockito::Server,
+async fn mock_mutation<'a>(
+    server: &'a MockServer,
     archive: &QueueArchive,
-    operation: Matcher,
+    operation: impl FnOnce(When) -> When,
     refreshed_status: &str,
-) -> (Vec<mockito::Mock>, Value) {
-    let base = server.url();
+) -> (Vec<Mock<'a>>, Value) {
+    let base = server.base_url();
     let found = rebase(
         upload_json(1, "curl", "8.5.0-2ubuntu10", "source", "Unapproved"),
         &base,
@@ -711,25 +693,26 @@ async fn mock_mutation(
         &base,
     );
     let mocks = vec![
+        mock_get_json_when(
+            server,
+            "/ubuntu/noble",
+            |when| with_uploads_query(when, archive, "curl", "Unapproved"),
+            &json!({"start": 0, "entries": [found]}),
+        )
+        .await,
         server
-            .mock("GET", "/ubuntu/noble")
-            .match_query(uploads_query(archive, "curl", "Unapproved"))
-            .with_body(json!({"start": 0, "entries": [found]}).to_string())
-            .create_async()
+            .mock_async(|when, then| {
+                operation(when.method(POST).path("/ubuntu/noble/+upload/1"));
+                then.status(200).body("null");
+            })
             .await,
-        server
-            .mock("POST", "/ubuntu/noble/+upload/1")
-            .match_body(operation)
-            .with_status(200)
-            .with_body("null")
-            .create_async()
-            .await,
-        server
-            .mock("GET", "/ubuntu/noble/+upload/1")
-            .match_query(Matcher::Missing)
-            .with_body(refreshed.to_string())
-            .create_async()
-            .await,
+        mock_get_json_when(
+            server,
+            "/ubuntu/noble/+upload/1",
+            |when| when.query_param_count(".*", ".*", 0),
+            &refreshed,
+        )
+        .await,
     ];
     (mocks, refreshed)
 }
@@ -737,14 +720,14 @@ async fn mock_mutation(
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn queue_accept_prints_the_refreshed_entry_and_quiet_prints_its_self_link() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let client = mock_read_client(&server, true);
     let archive = noble_archive(&client);
     let (mocks, refreshed) = mock_mutation(
-        &mut server,
+        &server,
         &archive,
-        Matcher::UrlEncoded("ws.op".into(), "acceptFromQueue".into()),
+        |when| when.form_urlencoded_tuple("ws.op", "acceptFromQueue"),
         "Accepted",
     )
     .await;
@@ -789,17 +772,17 @@ async fn queue_accept_prints_the_refreshed_entry_and_quiet_prints_its_self_link(
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn queue_reject_prints_the_refreshed_entry_and_quiet_prints_its_self_link() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let client = mock_read_client(&server, true);
     let archive = noble_archive(&client);
     let (mocks, refreshed) = mock_mutation(
-        &mut server,
+        &server,
         &archive,
-        Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "rejectFromQueue".into()),
-            Matcher::UrlEncoded("comment".into(), "Needs a bug fix.".into()),
-        ]),
+        |when| {
+            when.form_urlencoded_tuple("ws.op", "rejectFromQueue")
+                .form_urlencoded_tuple("comment", "Needs a bug fix.")
+        },
         "Rejected",
     )
     .await;
@@ -842,31 +825,34 @@ async fn queue_reject_prints_the_refreshed_entry_and_quiet_prints_its_self_link(
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn queue_mutation_read_back_failure_is_partial() {
-    let mut server = isolated_mock_server().await;
+    let server = MockServer::start_async().await;
     let client = mock_read_client(&server, true);
     let archive = noble_archive(&client);
-    let base = server.url();
+    let base = server.base_url();
     let found = rebase(
         upload_json(1, "curl", "8.5.0-2ubuntu10", "source", "Unapproved"),
         &base,
     );
-    let _uploads = server
-        .mock("GET", "/ubuntu/noble")
-        .match_query(uploads_query(&archive, "curl", "Unapproved"))
-        .with_body(json!({"start": 0, "entries": [found]}).to_string())
-        .create_async()
-        .await;
+    let uploads = mock_get_json_when(
+        &server,
+        "/ubuntu/noble",
+        |when| with_uploads_query(when, &archive, "curl", "Unapproved"),
+        &json!({"start": 0, "entries": [found]}),
+    )
+    .await;
     let accept = server
-        .mock("POST", "/ubuntu/noble/+upload/1")
-        .with_status(200)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(POST).path("/ubuntu/noble/+upload/1");
+            then.status(200);
+        })
         .await;
     let refresh = server
-        .mock("GET", "/ubuntu/noble/+upload/1")
-        .match_query(Matcher::Missing)
-        .with_status(404)
-        .with_body("Gone")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path("/ubuntu/noble/+upload/1")
+                .query_param_count(".*", ".*", 0);
+            then.status(404).body("Gone");
+        })
         .await;
     let mutation = handle_queue_accept(
         &client,
@@ -891,6 +877,7 @@ async fn queue_mutation_read_back_failure_is_partial() {
         other => panic!("expected a partial failure, got {other:?}"),
     }
     assert_eq!(err.exit_code(), 7);
+    uploads.assert_async().await;
     accept.assert_async().await;
     refresh.assert_async().await;
 }
