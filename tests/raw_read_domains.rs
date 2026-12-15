@@ -8,39 +8,15 @@ mod support;
 
 use std::collections::BTreeSet;
 
-use httpmock::{Method::GET, Mock, MockServer};
+use httpmock::{Method::GET, MockServer};
 use lpcli::client::{Collection, LaunchpadClient};
 use lpcli::{cves, packages, people, projects, questions, specifications, translations, webhooks};
 use serde::Serialize;
 use serde_json::{Value, json};
-use support::Fixture;
+use support::{Fixture, mock_any_get_json, mock_get_json};
 
 fn client(server: &MockServer) -> LaunchpadClient {
     LaunchpadClient::anonymous().with_base_url(server.base_url())
-}
-
-/// Serve `body` for `GET path` with any query.
-async fn mock_json<'a>(server: &'a MockServer, path: &str, body: &Value) -> Mock<'a> {
-    server
-        .mock_async(|when, then| {
-            when.method(GET).path(path);
-            then.status(200)
-                .header("content-type", "application/json")
-                .body(body.to_string());
-        })
-        .await
-}
-
-/// Serve `body` for every GET request.
-async fn mock_any_json<'a>(server: &'a MockServer, body: &Value) -> Mock<'a> {
-    server
-        .mock_async(|when, then| {
-            when.method(GET);
-            then.status(200)
-                .header("content-type", "application/json")
-                .body(body.to_string());
-        })
-        .await
 }
 
 /// Top-level members of `raw` that the typed value does not model.
@@ -201,7 +177,7 @@ async fn fetch_all_raw_collections_pass_total_size_link_through() {
             "iscurrent_extra": null
         }]
     });
-    let mock = mock_json(&server, "/ubuntu/noble", &page).await;
+    let mock = mock_get_json(&server, "/ubuntu/noble", &page).await;
 
     let raw = translations::get_distro_series_templates_raw(&client(&server), "ubuntu", "noble")
         .await
@@ -221,7 +197,7 @@ async fn every_collection_raw_wrapper_returns_launchpad_collection_shape() {
         "unknown_field": null, "date_created": "2020-02-02T02:02:02.5+00:00"
     });
     let page = json!({"total_size": 1, "start": 0, "entries": [entry]});
-    let _mock = mock_any_json(&server, &page).await;
+    let _mock = mock_any_get_json(&server, &page).await;
     let client = client(&server);
 
     let raws: Vec<Value> = vec![
@@ -456,7 +432,7 @@ async fn cve_search_is_incomplete_when_launchpad_hits_the_limit() {
         "start": 0,
         "entries": [cve("2024-0001", "a"), cve("2024-0002", "b")]
     });
-    let _mock = mock_json(&server, "/bugs/cve", &page).await;
+    let _mock = mock_get_json(&server, "/bugs/cve", &page).await;
     let client = client(&server);
 
     let limited = cves::search_cves_raw(
@@ -488,7 +464,7 @@ async fn single_entry_raw_wrappers_return_exact_json() {
         "version": "1", "date_created": "2021-03-04T05:06:07.000001+00:00",
         "lp_only_field": {"a": null}
     });
-    let _mock = mock_any_json(&server, &entry).await;
+    let _mock = mock_any_get_json(&server, &entry).await;
     let client = client(&server);
 
     let raws: Vec<Value> = vec![
@@ -550,8 +526,8 @@ async fn person_bugs_and_question_messages_raw_keep_collection_metadata() {
             "web_link": null, "new_status": "Open"
         }]
     });
-    let _bugs = mock_json(&server, "/bugs", &bug_tasks).await;
-    let _messages = mock_json(&server, "/ubuntu/+question/9/messages", &messages).await;
+    let _bugs = mock_get_json(&server, "/bugs", &bug_tasks).await;
+    let _messages = mock_get_json(&server, "/ubuntu/+question/9/messages", &messages).await;
     let client = client(&server);
 
     let bugs = people::get_person_bugs_raw(&client, "jdoe").await.unwrap();
@@ -604,9 +580,9 @@ async fn anonymous_client_default_and_webhook_reads_work_without_authentication(
         "entries": [delivery_entry]
     });
 
-    let hooks_mock = mock_json(&server, "/launchpad/webhooks", &hooks_page).await;
-    let single_hook_mock = mock_json(&server, "/launchpad/+webhook/1", &hook_entry).await;
-    let deliveries_mock = mock_json(
+    let hooks_mock = mock_get_json(&server, "/launchpad/webhooks", &hooks_page).await;
+    let single_hook_mock = mock_get_json(&server, "/launchpad/+webhook/1", &hook_entry).await;
+    let deliveries_mock = mock_get_json(
         &server,
         "/launchpad/+webhook/1/deliveries",
         &deliveries_page,
