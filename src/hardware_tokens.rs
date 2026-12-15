@@ -2596,7 +2596,11 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use mockito::Matcher;
+    use httpmock::{
+        HttpMockRequest, HttpMockResponse,
+        Method::{GET, POST},
+        Mock, MockServer,
+    };
 
     use super::*;
     use crate::hardware_key::Registration;
@@ -2668,14 +2672,14 @@ mod tests {
     }
 
     fn session(
-        server: &mockito::ServerGuard,
+        server: &MockServer,
         authenticator: Arc<FakeAuthenticator>,
         grant: HardwareTokenGrant,
     ) -> HardwareTokenSession {
         HardwareTokenSession::with_transport(
             HardwareTokenCredentials::new(grant, HARDWARE_CONSUMER_KEY).unwrap(),
             authenticator,
-            MintingTransport::with_web_root(&server.url()).unwrap(),
+            MintingTransport::with_web_root(&server.base_url()).unwrap(),
         )
     }
 
@@ -2800,7 +2804,7 @@ mod tests {
     }
 
     fn cache_test_session(
-        server: &mockito::ServerGuard,
+        server: &MockServer,
         cache: &Arc<FakeAccessCache>,
         clock: &Arc<FakeCacheClock>,
         authenticator: &Arc<FakeAuthenticator>,
@@ -2820,29 +2824,37 @@ mod tests {
         session
     }
 
-    async fn cache_mint_mocks(server: &mut mockito::ServerGuard, clock: &Arc<FakeCacheClock>) {
+    async fn cache_mint_mocks(server: &MockServer, clock: &Arc<FakeCacheClock>) {
         server
-            .mock("POST", "/+hw-challenge")
-            .with_body(challenge_body("launchpad.net", "discouraged"))
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST).path("/+hw-challenge");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(challenge_body("launchpad.net", "discouraged"));
+            })
             .await;
         let clock = Arc::clone(clock);
         let counter = AtomicUsize::new(0);
         server
-            .mock("POST", "/+hw-access-token")
-            .with_body_from_request(move |_| {
-                let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
-                url::form_urlencoded::Serializer::new(String::new())
-                    .append_pair("oauth_token", &format!("access-{n}"))
-                    .append_pair("oauth_token_secret", &format!("secret-{n}"))
-                    .append_pair(
-                        "expires_at",
-                        &format_rfc3339_timestamp(clock.now() + SignedDuration::from_hours(1)),
-                    )
-                    .finish()
-                    .into_bytes()
+            .mock_async(|when, then| {
+                when.method(POST).path("/+hw-access-token");
+                then.respond_with(move |_req: &HttpMockRequest| {
+                    let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                    let body = url::form_urlencoded::Serializer::new(String::new())
+                        .append_pair("oauth_token", &format!("access-{n}"))
+                        .append_pair("oauth_token_secret", &format!("secret-{n}"))
+                        .append_pair(
+                            "expires_at",
+                            &format_rfc3339_timestamp(clock.now() + SignedDuration::from_hours(1)),
+                        )
+                        .finish();
+                    HttpMockResponse::builder()
+                        .status(200)
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .body(body)
+                        .build()
+                });
             })
-            .create_async()
             .await;
     }
 
@@ -2948,11 +2960,11 @@ mod tests {
 
     #[tokio::test]
     async fn cache_reuses_without_sliding_and_clear_preserves_in_process_tokens() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let clock = Arc::new(FakeCacheClock::new());
         let cache = Arc::new(FakeAccessCache::default());
         let authenticator = Arc::new(FakeAuthenticator::default());
-        cache_mint_mocks(&mut server, &clock).await;
+        cache_mint_mocks(&server, &clock).await;
         let ttl = DEFAULT_ACCESS_TOKEN_CACHE_TTL;
         let first = cache_test_session(&server, &cache, &clock, &authenticator, ttl);
         assert_eq!(
@@ -3006,11 +3018,11 @@ mod tests {
 
     #[tokio::test]
     async fn cache_shorter_configuration_uses_original_mint_time_and_zero_is_memory_only() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let clock = Arc::new(FakeCacheClock::new());
         let cache = Arc::new(FakeAccessCache::default());
         let authenticator = Arc::new(FakeAuthenticator::default());
-        cache_mint_mocks(&mut server, &clock).await;
+        cache_mint_mocks(&server, &clock).await;
         let first = cache_test_session(
             &server,
             &cache,
@@ -3061,11 +3073,11 @@ mod tests {
 
     #[tokio::test]
     async fn cache_backend_failures_and_malformed_records_mint_fresh() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let clock = Arc::new(FakeCacheClock::new());
         let cache = Arc::new(FakeAccessCache::default());
         let authenticator = Arc::new(FakeAuthenticator::default());
-        cache_mint_mocks(&mut server, &clock).await;
+        cache_mint_mocks(&server, &clock).await;
         let session = cache_test_session(
             &server,
             &cache,
@@ -3192,7 +3204,7 @@ mod tests {
 
     #[tokio::test]
     async fn rejected_cached_token_is_not_reloaded_when_deletion_fails() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let clock = Arc::new(FakeCacheClock::new());
         let cache = Arc::new(FakeAccessCache::default());
         let authenticator = Arc::new(FakeAuthenticator::default());
@@ -3225,10 +3237,10 @@ mod tests {
                 .is_err()
         );
         let challenge = server
-            .mock("POST", "/+hw-challenge")
-            .with_status(410)
-            .expect(2)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST).path("/+hw-challenge");
+                then.status(410);
+            })
             .await;
         for _ in 0..2 {
             assert!(matches!(
@@ -3236,18 +3248,18 @@ mod tests {
                 Err(LpError::HardwareTokenGrantRejected)
             ));
         }
-        challenge.assert_async().await;
+        challenge.assert_calls_async(2).await;
         assert!(authenticator.requests.lock().unwrap().is_empty());
         assert_eq!(cache.writes.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
     async fn replaced_or_deleted_live_grant_cannot_repopulate_cache() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let clock = Arc::new(FakeCacheClock::new());
         let cache = Arc::new(FakeAccessCache::default());
         let authenticator = Arc::new(FakeAuthenticator::default());
-        cache_mint_mocks(&mut server, &clock).await;
+        cache_mint_mocks(&server, &clock).await;
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("grant.json");
         let mut session = cache_test_session(
@@ -3279,11 +3291,11 @@ mod tests {
 
     #[tokio::test]
     async fn expired_future_and_wrong_binding_records_never_reuse() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let clock = Arc::new(FakeCacheClock::new());
         let cache = Arc::new(FakeAccessCache::default());
         let authenticator = Arc::new(FakeAuthenticator::default());
-        cache_mint_mocks(&mut server, &clock).await;
+        cache_mint_mocks(&server, &clock).await;
         let session = cache_test_session(
             &server,
             &cache,
@@ -3462,11 +3474,11 @@ mod tests {
 
     #[tokio::test]
     async fn pre_clear_login_token_is_not_published_but_later_mints_can_persist() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let cache = Arc::new(FakeAccessCache::default());
         let clock = Arc::new(FakeCacheClock::new());
         let authenticator = Arc::new(FakeAuthenticator::default());
-        cache_mint_mocks(&mut server, &clock).await;
+        cache_mint_mocks(&server, &clock).await;
         let ttl = Duration::from_secs(42);
         let login = cache_test_session(&server, &cache, &clock, &authenticator, ttl);
         let policy = login.cache_policy.as_ref().unwrap();
@@ -3514,11 +3526,11 @@ mod tests {
     #[tokio::test]
     async fn verified_import_seeds_cache_and_failed_verification_preserves_grant() {
         for verified in [false, true] {
-            let mut server = mockito::Server::new_async().await;
+            let server = MockServer::start_async().await;
             let cache = Arc::new(FakeAccessCache::default());
             let clock = Arc::new(FakeCacheClock::new());
             let authenticator = Arc::new(FakeAuthenticator::default());
-            cache_mint_mocks(&mut server, &clock).await;
+            cache_mint_mocks(&server, &clock).await;
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("grant.json");
             let store = GrantStore::File(path.clone());
@@ -3541,15 +3553,29 @@ mod tests {
             let generation = session.snapshot_generation().unwrap();
             let session = Arc::new(session);
             server
-                .mock("GET", Matcher::Regex("^/devel/?$".into()))
-                .with_body(json!({"me_link": format!("{}/me", server.url())}).to_string())
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(GET).path_matches(r"^/devel/?$");
+                    then.status(200)
+                        .header("content-type", "application/json")
+                        .body(json!({"me_link": format!("{}/me", server.base_url())}).to_string());
+                })
                 .await;
-            server.mock("GET", "/me")
-                .with_body(json!({"name": if verified { "example-user" } else { "wrong-account" }, "self_link": format!("{}/me", server.url())}).to_string())
-                .create_async().await;
+            server
+                .mock_async(|when, then| {
+                    when.method(GET).path("/me");
+                    then.status(200)
+                        .header("content-type", "application/json")
+                        .body(
+                            json!({
+                                "name": if verified { "example-user" } else { "wrong-account" },
+                                "self_link": format!("{}/me", server.base_url()),
+                            })
+                            .to_string(),
+                        );
+                })
+                .await;
             let client = LaunchpadClient::with_hardware_token(session.clone())
-                .with_base_url(format!("{}/devel", server.url()));
+                .with_base_url(format!("{}/devel", server.base_url()));
             let result = verify_and_store(
                 &client,
                 &session.credentials,
@@ -3593,11 +3619,11 @@ mod tests {
     #[tokio::test]
     async fn concurrent_verified_imports_consume_snapshot_and_seed_commit_epoch() {
         for first_wins in [true, false] {
-            let mut server = mockito::Server::new_async().await;
+            let server = MockServer::start_async().await;
             let cache = Arc::new(FakeAccessCache::default());
             let clock = Arc::new(FakeCacheClock::new());
             let authenticator = Arc::new(FakeAuthenticator::default());
-            cache_mint_mocks(&mut server, &clock).await;
+            cache_mint_mocks(&server, &clock).await;
             let directory = tempfile::tempdir().unwrap();
             let store = GrantStore::File(directory.path().join("grant.json"));
             let previous = HardwareTokenCredentials::new(
@@ -3639,30 +3665,37 @@ mod tests {
             let first = Arc::new(first);
             let second = Arc::new(second);
             let root = server
-                .mock("GET", Matcher::Regex("^/devel/?$".into()))
-                .with_body(json!({"me_link": format!("{}/me", server.url())}).to_string())
-                .expect(2)
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(GET).path_matches(r"^/devel/?$");
+                    then.status(200)
+                        .header("content-type", "application/json")
+                        .body(json!({"me_link": format!("{}/me", server.base_url())}).to_string());
+                })
                 .await;
             let me = server
-                .mock("GET", "/me")
-                .with_body(
-                    json!({"name": "example-user", "self_link": format!("{}/me", server.url())})
-                        .to_string(),
-                )
-                .expect(2)
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(GET).path("/me");
+                    then.status(200)
+                        .header("content-type", "application/json")
+                        .body(
+                            json!({
+                                "name": "example-user",
+                                "self_link": format!("{}/me", server.base_url()),
+                            })
+                            .to_string(),
+                        );
+                })
                 .await;
             let minted_at = clock.now();
             // Both imports authenticate before either commits, and both hold
             // the same pre-verification epoch. No scheduling or sleeps needed.
             for session in [&first, &second] {
                 let client = LaunchpadClient::with_hardware_token(session.clone())
-                    .with_base_url(format!("{}/devel", server.url()));
+                    .with_base_url(format!("{}/devel", server.base_url()));
                 assert_eq!(current_person(&client).await.unwrap().name, "example-user");
             }
-            root.assert_async().await;
-            me.assert_async().await;
+            root.assert_calls_async(2).await;
+            me.assert_calls_async(2).await;
             assert_eq!(cache.writes.load(Ordering::SeqCst), 0);
             clock.advance(SignedDuration::from_secs(100));
             let (winner, loser, expected_access) = if first_wins {
@@ -3713,12 +3746,12 @@ mod tests {
 
     #[tokio::test]
     async fn uncached_import_succeeds_without_coordination_and_publishes_no_cache() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let cache = Arc::new(FakeAccessCache::default());
         cache.runtime_unavailable.store(true, Ordering::SeqCst);
         let clock = Arc::new(FakeCacheClock::new());
         let authenticator = Arc::new(FakeAuthenticator::default());
-        cache_mint_mocks(&mut server, &clock).await;
+        cache_mint_mocks(&server, &clock).await;
         let directory = tempfile::tempdir().unwrap();
         let store = GrantStore::File(directory.path().join("grant.json"));
         let mut login = cache_test_session(
@@ -3784,7 +3817,7 @@ mod tests {
 
     #[tokio::test]
     async fn verified_import_rotation_failure_preserves_grant_and_cache() {
-        let server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let cache = Arc::new(FakeAccessCache::default());
         let clock = Arc::new(FakeCacheClock::new());
         let authenticator = Arc::new(FakeAuthenticator::default());
@@ -3824,11 +3857,11 @@ mod tests {
 
     #[tokio::test]
     async fn pre_logout_verified_import_cannot_restore_grant_or_seed_cache() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let cache = Arc::new(FakeAccessCache::default());
         let clock = Arc::new(FakeCacheClock::new());
         let authenticator = Arc::new(FakeAuthenticator::default());
-        cache_mint_mocks(&mut server, &clock).await;
+        cache_mint_mocks(&server, &clock).await;
         let directory = tempfile::tempdir().unwrap();
         let store = GrantStore::File(directory.path().join("grant.json"));
         let mut login = cache_test_session(
@@ -3859,11 +3892,11 @@ mod tests {
 
     #[tokio::test]
     async fn logout_after_verified_import_checks_cannot_resurrect_grant() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let cache = Arc::new(FakeAccessCache::default());
         let clock = Arc::new(FakeCacheClock::new());
         let authenticator = Arc::new(FakeAuthenticator::default());
-        cache_mint_mocks(&mut server, &clock).await;
+        cache_mint_mocks(&server, &clock).await;
         let directory = tempfile::tempdir().unwrap();
         let store = GrantStore::File(directory.path().join("grant.json"));
         let previous = HardwareTokenCredentials::new(
@@ -3931,7 +3964,7 @@ mod tests {
 
     #[tokio::test]
     async fn contended_verified_import_never_falls_back_to_unlocked_write() {
-        let server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let cache = Arc::new(FakeAccessCache::default());
         let clock = Arc::new(FakeCacheClock::new());
         let authenticator = Arc::new(FakeAuthenticator::default());
@@ -4007,11 +4040,11 @@ mod tests {
 
     #[tokio::test]
     async fn obsolete_publication_after_rotation_is_never_reused() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let cache = Arc::new(FakeAccessCache::default());
         let clock = Arc::new(FakeCacheClock::new());
         let authenticator = Arc::new(FakeAuthenticator::default());
-        cache_mint_mocks(&mut server, &clock).await;
+        cache_mint_mocks(&server, &clock).await;
         let owner = HardwareTokenCredentials::new(grant(), HARDWARE_CONSUMER_KEY).unwrap();
         let obsolete = cache_test_record(&owner, clock.now());
         clear_access_cache(cache.as_ref()).unwrap();
@@ -4057,11 +4090,11 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn logout_during_touch_fences_producer_without_blocking_runtime() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let cache = Arc::new(FakeAccessCache::default());
         let clock = Arc::new(FakeCacheClock::new());
         let authenticator = Arc::new(FakeAuthenticator::default());
-        cache_mint_mocks(&mut server, &clock).await;
+        cache_mint_mocks(&server, &clock).await;
         let (ready_send, ready) = tokio::sync::oneshot::channel();
         let (release, release_receive) = std::sync::mpsc::channel();
         let mut session = cache_test_session(
@@ -4139,11 +4172,11 @@ mod tests {
 
     #[tokio::test]
     async fn delayed_rejection_preserves_newer_local_and_persisted_generations() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let cache = Arc::new(FakeAccessCache::default());
         let clock = Arc::new(FakeCacheClock::new());
         let authenticator = Arc::new(FakeAuthenticator::default());
-        cache_mint_mocks(&mut server, &clock).await;
+        cache_mint_mocks(&server, &clock).await;
         let ttl = DEFAULT_ACCESS_TOKEN_CACHE_TTL;
         let session = cache_test_session(&server, &cache, &clock, &authenticator, ttl);
         let rejected = session.access_credentials().await.unwrap();
@@ -4195,11 +4228,11 @@ mod tests {
 
     #[tokio::test]
     async fn conditional_invalidation_reports_busy_and_legacy_is_local_only() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let cache = Arc::new(FakeAccessCache::default());
         let clock = Arc::new(FakeCacheClock::new());
         let authenticator = Arc::new(FakeAuthenticator::default());
-        cache_mint_mocks(&mut server, &clock).await;
+        cache_mint_mocks(&server, &clock).await;
         let session = cache_test_session(
             &server,
             &cache,
@@ -4961,29 +4994,27 @@ mod tests {
         false
     }
 
-    async fn registration_mocks(
-        server: &mut mockito::ServerGuard,
+    async fn registration_mocks<'a>(
+        server: &'a MockServer,
         consumer: &str,
         token: &str,
-    ) -> Vec<mockito::Mock> {
+    ) -> Vec<Mock<'a>> {
         let entry = json!({"id": 42, "name": "new-key"}).to_string();
         registration_mocks_reading_back(server, consumer, token, 200, &entry).await
     }
 
     /// [`registration_mocks`], with the read-back of the registered key
     /// answering `status` and `read_back`.
-    async fn registration_mocks_reading_back(
-        server: &mut mockito::ServerGuard,
+    async fn registration_mocks_reading_back<'a>(
+        server: &'a MockServer,
         consumer: &str,
         token: &str,
-        status: usize,
+        status: u16,
         read_back: &str,
-    ) -> Vec<mockito::Mock> {
-        let person = format!("{}/devel/~example-user", server.url());
+    ) -> Vec<Mock<'a>> {
+        let person = format!("{}/devel/~example-user", server.base_url());
         let location = format!("{person}/+authenticator/42");
-        let auth = Matcher::Regex(format!(
-            r#"oauth_consumer_key="{consumer}", oauth_token="{token}""#
-        ));
+        let auth = format!(r#"oauth_consumer_key="{consumer}", oauth_token="{token}""#);
         let client_data = client_data_json("webauthn.create", &[9; 32], WEB_ROOT).unwrap();
         let credential = json!({
             "id": encode_base64url(NEW_CREDENTIAL_ID),
@@ -5009,57 +5040,71 @@ mod tests {
         }});
         vec![
             server
-                .mock("GET", "/devel/")
-                .match_header("authorization", auth.clone())
-                .with_body(json!({"me_link": person}).to_string())
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(GET)
+                        .path("/devel/")
+                        .header_matches("authorization", auth.as_str());
+                    then.status(200)
+                        .header("content-type", "application/json")
+                        .body(json!({"me_link": person}).to_string());
+                })
                 .await,
             server
-                .mock("GET", "/devel/~example-user")
-                .match_header("authorization", auth.clone())
-                .with_body(json!({"name": "example-user", "self_link": person}).to_string())
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(GET)
+                        .path("/devel/~example-user")
+                        .header_matches("authorization", auth.as_str());
+                    then.status(200)
+                        .header("content-type", "application/json")
+                        .body(json!({"name": "example-user", "self_link": person}).to_string());
+                })
                 .await,
             server
-                .mock("POST", "/devel/~example-user")
-                .match_header("authorization", auth.clone())
-                .match_header("cookie", Matcher::Missing)
-                .match_body("ws.op=beginWebAuthnRegistration")
-                .with_header("set-cookie", "lp_session=abc123; Path=/; HttpOnly")
-                .with_body(options.to_string())
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(POST)
+                        .path("/devel/~example-user")
+                        .header_matches("authorization", auth.as_str())
+                        .header_missing("cookie")
+                        .body("ws.op=beginWebAuthnRegistration");
+                    then.status(200)
+                        .header("content-type", "application/json")
+                        .header("set-cookie", "lp_session=abc123; Path=/; HttpOnly")
+                        .body(options.to_string());
+                })
                 .await,
             server
-                .mock("POST", "/devel/~example-user")
-                .match_header("authorization", auth.clone())
-                .match_header("cookie", "lp_session=abc123")
-                .match_body(body.as_str())
-                .with_status(201)
-                .with_header("location", &location)
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(POST)
+                        .path("/devel/~example-user")
+                        .header_matches("authorization", auth.as_str())
+                        .header("cookie", "lp_session=abc123")
+                        .body(body.as_str());
+                    then.status(201).header("location", location.as_str());
+                })
                 .await,
             server
-                .mock("GET", "/devel/~example-user/+authenticator/42")
-                .match_header("authorization", auth)
-                .with_status(status)
-                .with_body(read_back)
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(GET)
+                        .path("/devel/~example-user/+authenticator/42")
+                        .header_matches("authorization", auth.as_str());
+                    then.status(status).body(read_back);
+                })
                 .await,
         ]
     }
 
-    fn classic_registration_client(server: &mockito::ServerGuard) -> LaunchpadClient {
+    fn classic_registration_client(server: &MockServer) -> LaunchpadClient {
         LaunchpadClient::new(Some(Credentials::new(
             "classic-consumer",
             "classic-access",
             "classic-secret",
         )))
-        .with_base_url(format!("{}/devel", server.url()))
+        .with_base_url(format!("{}/devel", server.base_url()))
     }
 
     #[tokio::test]
     async fn raw_registration_returns_the_registered_key_unchanged() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let entry = json!({
             "id": 42,
             "name": "new-key",
@@ -5069,12 +5114,12 @@ mod tests {
             "date_last_used": null,
             "date_revoked": null,
             "is_revoked": false,
-            "self_link": format!("{}/devel/~example-user/+authenticator/42", server.url()),
+            "self_link": format!("{}/devel/~example-user/+authenticator/42", server.base_url()),
             "resource_type_link": "https://api.launchpad.net/devel/#webauthn_authenticator",
             "http_etag": "\"etag-42\"",
         });
         let mocks = registration_mocks_reading_back(
-            &mut server,
+            &server,
             "classic-consumer",
             "classic-access",
             200,
@@ -5098,9 +5143,9 @@ mod tests {
 
     #[tokio::test]
     async fn raw_registration_read_back_failure_is_partial() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let mocks = registration_mocks_reading_back(
-            &mut server,
+            &server,
             "classic-consumer",
             "classic-access",
             503,
@@ -5128,18 +5173,25 @@ mod tests {
 
     #[tokio::test]
     async fn raw_registration_untrusted_location_is_partial_and_not_fetched() {
-        let mut server = mockito::Server::new_async().await;
-        let mut mocks = registration_mocks(&mut server, "classic-consumer", "classic-access").await;
-        // Replace the completion's Location with one on a foreign origin.
+        let server = MockServer::start_async().await;
+        let foreign_server = MockServer::start_async().await;
+        let foreign_hit = crate::test_support::mock_never_foreign(&foreign_server).await;
+        let mut mocks = registration_mocks(&server, "classic-consumer", "classic-access").await;
+        // Replace the completion's Location with one on a real second local
+        // server so any attempted fetch is counted directly.
         let read_back = mocks.pop().unwrap();
-        mocks.pop().unwrap().remove_async().await;
-        read_back.remove_async().await;
+        mocks.pop().unwrap().delete_async().await;
+        read_back.delete_async().await;
         let foreign = server
-            .mock("POST", "/devel/~example-user")
-            .match_body(Matcher::Regex("completeWebAuthnRegistration".into()))
-            .with_status(201)
-            .with_header("location", "https://attacker.example/+authenticator/42")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/devel/~example-user")
+                    .body_matches("completeWebAuthnRegistration");
+                then.status(201).header(
+                    "location",
+                    format!("{}/+authenticator/42", foreign_server.base_url()),
+                );
+            })
             .await;
         let client = classic_registration_client(&server);
         let err = register_hardware_key_raw(&client, "new-key", new_registration_key())
@@ -5149,27 +5201,26 @@ mod tests {
         assert!(matches!(err, LpError::Partial(_)), "{err:?}");
         assert!(err.to_string().contains("lpcli hardware-token keys"));
         foreign.assert_async().await;
+        foreign_hit.assert_calls_async(0).await;
     }
 
     #[tokio::test]
     async fn raw_registration_rejected_by_launchpad_is_not_partial() {
-        let mut server = mockito::Server::new_async().await;
-        let mut mocks = registration_mocks(&mut server, "classic-consumer", "classic-access").await;
+        let server = MockServer::start_async().await;
+        let mut mocks = registration_mocks(&server, "classic-consumer", "classic-access").await;
         let read_back = mocks.pop().unwrap();
-        mocks.pop().unwrap().remove_async().await;
+        mocks.pop().unwrap().delete_async().await;
         let rejected = server
-            .mock("POST", "/devel/~example-user")
-            .match_body(Matcher::Regex("completeWebAuthnRegistration".into()))
-            .with_status(400)
-            .with_body("Invalid attestation")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/devel/~example-user")
+                    .body_matches("completeWebAuthnRegistration");
+                then.status(400).body("Invalid attestation");
+            })
             .await;
         let read_back = {
-            read_back.remove_async().await;
-            server
-                .mock("GET", "/devel/~example-user/+authenticator/42")
-                .expect(0)
-                .create_async()
+            read_back.delete_async().await;
+            crate::test_support::mock_never(&server, GET, "/devel/~example-user/+authenticator/42")
                 .await
         };
         let client = classic_registration_client(&server);
@@ -5179,7 +5230,7 @@ mod tests {
 
         assert!(matches!(err, LpError::Api { status: 400, .. }), "{err:?}");
         rejected.assert_async().await;
-        read_back.assert_async().await;
+        read_back.assert_calls_async(0).await;
     }
 
     fn new_registration_key() -> Arc<FakeAuthenticator> {
@@ -5208,13 +5259,16 @@ mod tests {
         ) {
             return;
         }
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let challenge = server
-            .mock("POST", "/+hw-challenge")
-            .match_body("oauth_token=refresh-token&oauth_token_secret=refresh-secret")
-            .with_body(challenge_body("launchpad.net", "discouraged"))
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/+hw-challenge")
+                    .body("oauth_token=refresh-token&oauth_token_secret=refresh-secret");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(challenge_body("launchpad.net", "discouraged"));
+            })
             .await;
         let assertion_data = client_data_json("webauthn.get", &[0xAB; 32], WEB_ROOT).unwrap();
         let assertion = assertion_json(
@@ -5228,23 +5282,24 @@ mod tests {
         )
         .to_string();
         let exchange = server
-            .mock("POST", "/+hw-access-token")
-            .match_body(Matcher::AllOf(vec![
-                Matcher::UrlEncoded("oauth_token".into(), "refresh-token".into()),
-                Matcher::UrlEncoded("oauth_token_secret".into(), "refresh-secret".into()),
-                Matcher::UrlEncoded("challenge_id".into(), "7".into()),
-                Matcher::UrlEncoded("assertion".into(), assertion),
-            ]))
-            .with_body(token_body("minted-access", SignedDuration::from_hours(1)))
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/+hw-access-token")
+                    .form_urlencoded_tuple("oauth_token", "refresh-token")
+                    .form_urlencoded_tuple("oauth_token_secret", "refresh-secret")
+                    .form_urlencoded_tuple("challenge_id", "7")
+                    .form_urlencoded_tuple("assertion", assertion.as_str());
+                then.status(200)
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(token_body("minted-access", SignedDuration::from_hours(1)));
+            })
             .await;
-        let mocks = registration_mocks(&mut server, HARDWARE_CONSUMER_KEY, "minted-access").await;
+        let mocks = registration_mocks(&server, HARDWARE_CONSUMER_KEY, "minted-access").await;
         let old_key = Arc::new(FakeAuthenticator::default());
         let original = GrantStore::from_env().load().unwrap().unwrap();
         let session = Arc::new(session(&server, old_key.clone(), original.grant().clone()));
         let client = LaunchpadClient::with_hardware_token(Arc::clone(&session))
-            .with_base_url(format!("{}/devel", server.url()));
+            .with_base_url(format!("{}/devel", server.base_url()));
         let new_key = new_registration_key();
         let result = register_hardware_key(&client, "new-key", new_key.clone())
             .await
@@ -5282,24 +5337,16 @@ mod tests {
         ) {
             return;
         }
-        let mut server = mockito::Server::new_async().await;
-        let challenge = server
-            .mock("POST", "/+hw-challenge")
-            .expect(0)
-            .create_async()
-            .await;
-        let exchange = server
-            .mock("POST", "/+hw-access-token")
-            .expect(0)
-            .create_async()
-            .await;
-        let mocks = registration_mocks(&mut server, "classic-consumer", "classic-access").await;
+        let server = MockServer::start_async().await;
+        let challenge = crate::test_support::mock_never(&server, POST, "/+hw-challenge").await;
+        let exchange = crate::test_support::mock_never(&server, POST, "/+hw-access-token").await;
+        let mocks = registration_mocks(&server, "classic-consumer", "classic-access").await;
         let client = LaunchpadClient::new(Some(Credentials::new(
             "classic-consumer",
             "classic-access",
             "classic-secret",
         )))
-        .with_base_url(format!("{}/devel", server.url()));
+        .with_base_url(format!("{}/devel", server.base_url()));
         let new_key = new_registration_key();
         let result = register_hardware_key(&client, "new-key", new_key.clone())
             .await
@@ -5309,8 +5356,8 @@ mod tests {
         for mock in mocks {
             mock.assert_async().await;
         }
-        challenge.assert_async().await;
-        exchange.assert_async().await;
+        challenge.assert_calls_async(0).await;
+        exchange.assert_calls_async(0).await;
         assert_new_registration(&new_key);
     }
 
@@ -5318,28 +5365,29 @@ mod tests {
 
     #[tokio::test]
     async fn mints_once_and_reuses_the_token() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let challenge = server
-            .mock("POST", "/+hw-challenge")
-            .match_body(Matcher::AllOf(vec![
-                Matcher::UrlEncoded("oauth_token".into(), "refresh-token".into()),
-                Matcher::UrlEncoded("oauth_token_secret".into(), "refresh-secret".into()),
-            ]))
-            .with_header("content-type", "application/json")
-            .with_body(challenge_body("launchpad.net", "discouraged"))
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/+hw-challenge")
+                    .form_urlencoded_tuple("oauth_token", "refresh-token")
+                    .form_urlencoded_tuple("oauth_token_secret", "refresh-secret");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(challenge_body("launchpad.net", "discouraged"));
+            })
             .await;
         let exchange = server
-            .mock("POST", "/+hw-access-token")
-            .match_body(Matcher::AllOf(vec![
-                Matcher::UrlEncoded("oauth_token".into(), "refresh-token".into()),
-                Matcher::UrlEncoded("challenge_id".into(), "7".into()),
-                Matcher::Regex("clientDataJSON".into()),
-            ]))
-            .with_body(token_body("access-1", SignedDuration::from_hours(1)))
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/+hw-access-token")
+                    .form_urlencoded_tuple("oauth_token", "refresh-token")
+                    .form_urlencoded_tuple("challenge_id", "7")
+                    .body_matches("clientDataJSON");
+                then.status(200)
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(token_body("access-1", SignedDuration::from_hours(1)));
+            })
             .await;
 
         let authenticator = Arc::new(FakeAuthenticator::default());
@@ -5369,28 +5417,35 @@ mod tests {
 
     #[tokio::test]
     async fn renews_tokens_near_expiry_and_after_invalidation() {
-        let mut server = mockito::Server::new_async().await;
-        let _challenge = server
-            .mock("POST", "/+hw-challenge")
-            .with_body(challenge_body("launchpad.net", "discouraged"))
-            .expect(3)
-            .create_async()
+        let server = MockServer::start_async().await;
+        let challenge = server
+            .mock_async(|when, then| {
+                when.method(POST).path("/+hw-challenge");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(challenge_body("launchpad.net", "discouraged"));
+            })
             .await;
         let minted = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&minted);
         let _exchange = server
-            .mock("POST", "/+hw-access-token")
-            .with_body_from_request(move |_| {
-                let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
-                // The first token is already inside its renewal margin.
-                let lifetime = if n == 1 {
-                    SignedDuration::from_millis(500)
-                } else {
-                    SignedDuration::from_hours(1)
-                };
-                token_body(&format!("access-{n}"), lifetime).into_bytes()
+            .mock_async(|when, then| {
+                when.method(POST).path("/+hw-access-token");
+                then.respond_with(move |_req: &HttpMockRequest| {
+                    let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                    // The first token is already inside its renewal margin.
+                    let lifetime = if n == 1 {
+                        SignedDuration::from_millis(500)
+                    } else {
+                        SignedDuration::from_hours(1)
+                    };
+                    HttpMockResponse::builder()
+                        .status(200)
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .body(token_body(&format!("access-{n}"), lifetime))
+                        .build()
+                });
             })
-            .create_async()
             .await;
 
         let session = session(&server, Arc::new(FakeAuthenticator::default()), grant());
@@ -5404,15 +5459,17 @@ mod tests {
         session.invalidate().await;
         let third = session.access_credentials().await.unwrap();
         assert_eq!(third.access_token.token, "access-3");
+        challenge.assert_calls_async(3).await;
     }
 
     #[tokio::test]
     async fn rejected_grants_are_reported() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let _challenge = server
-            .mock("POST", "/+hw-challenge")
-            .with_status(410)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST).path("/+hw-challenge");
+                then.status(410);
+            })
             .await;
         let session = session(&server, Arc::new(FakeAuthenticator::default()), grant());
         assert!(matches!(
@@ -5423,11 +5480,14 @@ mod tests {
 
     #[tokio::test]
     async fn unexpected_rp_id_is_refused_before_touching_the_key() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let _challenge = server
-            .mock("POST", "/+hw-challenge")
-            .with_body(challenge_body("evil.example", "discouraged"))
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST).path("/+hw-challenge");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(challenge_body("evil.example", "discouraged"));
+            })
             .await;
         let authenticator = Arc::new(FakeAuthenticator::default());
         let session = session(&server, Arc::clone(&authenticator), grant());
@@ -5439,11 +5499,14 @@ mod tests {
 
     #[tokio::test]
     async fn credential_restriction_is_enforced() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let _challenge = server
-            .mock("POST", "/+hw-challenge")
-            .with_body(challenge_body("launchpad.net", "discouraged"))
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST).path("/+hw-challenge");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(challenge_body("launchpad.net", "discouraged"));
+            })
             .await;
 
         // The challenge does not allow the grant's credential.
@@ -5469,55 +5532,61 @@ mod tests {
 
     #[tokio::test]
     async fn client_signs_api_requests_and_retries_rejected_tokens() {
-        let mut server = mockito::Server::new_async().await;
-        let _challenge = server
-            .mock("POST", "/+hw-challenge")
-            .with_body(challenge_body("launchpad.net", "discouraged"))
-            .expect(2)
-            .create_async()
+        let server = MockServer::start_async().await;
+        let challenge = server
+            .mock_async(|when, then| {
+                when.method(POST).path("/+hw-challenge");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(challenge_body("launchpad.net", "discouraged"));
+            })
             .await;
         let minted = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&minted);
         let _exchange = server
-            .mock("POST", "/+hw-access-token")
-            .with_body_from_request(move |_| {
-                let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
-                token_body(&format!("access-{n}"), SignedDuration::from_hours(1)).into_bytes()
+            .mock_async(|when, then| {
+                when.method(POST).path("/+hw-access-token");
+                then.respond_with(move |_req: &HttpMockRequest| {
+                    let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                    HttpMockResponse::builder()
+                        .status(200)
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .body(token_body(
+                            &format!("access-{n}"),
+                            SignedDuration::from_hours(1),
+                        ))
+                        .build()
+                });
             })
-            .create_async()
             .await;
         let expired = server
-            .mock("GET", "/devel/bugs/1")
-            .match_header(
-                "authorization",
-                Matcher::Regex(
-                    r#"oauth_consumer_key="lpcli-hardware", oauth_token="access-1""#.into(),
-                ),
-            )
-            .with_status(401)
-            .with_body("Expired token (access-1).")
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/devel/bugs/1").header_matches(
+                    "authorization",
+                    r#"oauth_consumer_key="lpcli-hardware", oauth_token="access-1""#,
+                );
+                then.status(401).body("Expired token (access-1).");
+            })
             .await;
         let ok = server
-            .mock("GET", "/devel/bugs/1")
-            .match_header(
-                "authorization",
-                Matcher::Regex(r#"oauth_token="access-2""#.into()),
-            )
-            .with_header("content-type", "application/json")
-            .with_body(r#"{"id": 1}"#)
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/devel/bugs/1")
+                    .header_matches("authorization", r#"oauth_token="access-2""#);
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(r#"{"id": 1}"#);
+            })
             .await;
 
         let session = session(&server, Arc::new(FakeAuthenticator::default()), grant());
         let client = LaunchpadClient::with_hardware_token(Arc::new(session))
-            .with_base_url(format!("{}/devel", server.url()));
+            .with_base_url(format!("{}/devel", server.base_url()));
         assert!(client.is_hardware_bound());
 
         let bug: Value = client.get("/bugs/1").await.unwrap();
         assert_eq!(bug["id"], 1);
+        challenge.assert_calls_async(2).await;
         expired.assert_async().await;
         ok.assert_async().await;
         assert_eq!(minted.load(Ordering::SeqCst), 2);
@@ -5525,30 +5594,40 @@ mod tests {
 
     #[tokio::test]
     async fn tokens_are_not_sent_to_other_hosts() {
-        let mut minting = mockito::Server::new_async().await;
-        let challenge = minting
-            .mock("POST", "/+hw-challenge")
-            .expect(0)
-            .create_async()
+        let minting = MockServer::start_async().await;
+        let challenge = crate::test_support::mock_never(&minting, POST, "/+hw-challenge").await;
+        let other = MockServer::start_async().await;
+        let leaked_auth = other
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/file")
+                    .header_exists("authorization");
+                then.status(500)
+                    .body("unexpected Authorization header sent to other host");
+            })
             .await;
-        let mut other = mockito::Server::new_async().await;
         let download = other
-            .mock("GET", "/file")
-            .match_header("authorization", Matcher::Missing)
-            .with_body("[]")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/file")
+                    .header_missing("authorization");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body("[]");
+            })
             .await;
 
         let session = session(&minting, Arc::new(FakeAuthenticator::default()), grant());
         let client = LaunchpadClient::with_hardware_token(Arc::new(session))
-            .with_base_url(format!("{}/devel", minting.url()));
+            .with_base_url(format!("{}/devel", minting.base_url()));
         let _: Vec<String> = client
-            .get_url(&format!("{}/file", other.url()))
+            .get_url(&format!("{}/file", other.base_url()))
             .await
             .unwrap();
 
         download.assert_async().await;
-        challenge.assert_async().await;
+        leaked_auth.assert_calls_async(0).await;
+        challenge.assert_calls_async(0).await;
     }
 
     #[tokio::test]
@@ -5571,22 +5650,21 @@ mod tests {
 
     #[tokio::test]
     async fn list_registered_authenticators_rejects_cross_origin_me_links() {
-        let mut api = mockito::Server::new_async().await;
-        let mut foreign = mockito::Server::new_async().await;
-        let api_base = api.url();
-        let foreign_base = foreign.url();
+        let api = MockServer::start_async().await;
+        let foreign = MockServer::start_async().await;
+        let api_base = api.base_url();
+        let foreign_base = foreign.base_url();
 
-        let never_foreign = foreign
-            .mock("GET", Matcher::Any)
-            .expect(0)
-            .create_async()
-            .await;
+        let never_foreign = crate::test_support::mock_never_foreign(&foreign).await;
 
         let root_cross = api
-            .mock("GET", "/")
-            .with_body(json!({"me_link": format!("{foreign_base}/people/+me")}).to_string())
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(json!({"me_link": format!("{foreign_base}/people/+me")}).to_string())
+                    .up_to_n_times(1);
+            })
             .await;
         let client = LaunchpadClient::new(None).with_base_url(api_base.clone());
         let err = list_registered_authenticators(&client).await.unwrap_err();
@@ -5594,28 +5672,32 @@ mod tests {
         root_cross.assert_async().await;
 
         let root_ok = api
-            .mock("GET", "/")
-            .with_body(json!({"me_link": format!("{api_base}/people/+me")}).to_string())
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(json!({"me_link": format!("{api_base}/people/+me")}).to_string());
+            })
             .await;
         let person_bad_self = api
-            .mock("GET", "/people/+me")
-            .with_body(
-                json!({
-                    "name": "alice",
-                    "self_link": format!("{foreign_base}/~alice"),
-                })
-                .to_string(),
-            )
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/people/+me");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(
+                        json!({
+                            "name": "alice",
+                            "self_link": format!("{foreign_base}/~alice"),
+                        })
+                        .to_string(),
+                    );
+            })
             .await;
         let err = list_registered_authenticators(&client).await.unwrap_err();
         assert!(err.to_string().contains("cross-origin"), "{err}");
 
         root_ok.assert_async().await;
         person_bad_self.assert_async().await;
-        never_foreign.assert_async().await;
+        never_foreign.assert_calls_async(0).await;
     }
 }

@@ -1157,6 +1157,10 @@ pub async fn get_distro_raw(client: &LaunchpadClient, distro: &str) -> Result<Ra
 mod tests {
     use super::*;
     use crate::client::test_client_with_optional_auth;
+    use httpmock::Method::GET;
+    #[cfg(feature = "authentication")]
+    use httpmock::Method::POST;
+    use httpmock::MockServer;
 
     #[test]
     fn distro_series_deserialise() {
@@ -1247,8 +1251,8 @@ mod tests {
 
     #[tokio::test]
     async fn search_ppa_sources_raw_sends_optional_series_and_pocket() {
-        let mut server = mockito::Server::new_async().await;
-        let base = server.url();
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
         let body = serde_json::json!({
             "start": 0,
             "total_size": 1,
@@ -1261,22 +1265,18 @@ mod tests {
             }]
         });
         let mock = server
-            .mock("GET", "/~mozillateam/+archive/ubuntu/ppa")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getPublishedSources".into()),
-                mockito::Matcher::UrlEncoded(
-                    "distro_series".into(),
-                    format!("{base}/ubuntu/noble"),
-                ),
-                mockito::Matcher::UrlEncoded("source_name".into(), "firefox".into()),
-                mockito::Matcher::UrlEncoded("pocket".into(), "Release".into()),
-                mockito::Matcher::UrlEncoded("status".into(), "Published".into()),
-                mockito::Matcher::UrlEncoded("exact_match".into(), "true".into()),
-                mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()),
-            ]))
-            .with_status(200)
-            .with_body(body.to_string())
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/~mozillateam/+archive/ubuntu/ppa")
+                    .query_param("ws.op", "getPublishedSources")
+                    .query_param("distro_series", format!("{base}/ubuntu/noble"))
+                    .query_param("source_name", "firefox")
+                    .query_param("pocket", "Release")
+                    .query_param("status", "Published")
+                    .query_param("exact_match", "true")
+                    .query_param("ws.size", "1");
+                then.status(200).body(body.to_string());
+            })
             .await;
 
         let client = LaunchpadClient::anonymous().with_base_url(base);
@@ -1296,41 +1296,39 @@ mod tests {
             found.value.entries[0].source_package_version.as_deref(),
             Some("160.0-1")
         );
-        mock.assert_async().await;
+        mock.assert_calls_async(1).await;
     }
 
     #[tokio::test]
     async fn get_source_changelog_url_handles_string_and_null_and_fetches_text() {
-        let mut server = mockito::Server::new_async().await;
-        let base = server.url();
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
         let pub_link = format!("{base}/ubuntu/+archive/primary/+sourcepub/18891390");
         let missing_pub_link = format!("{base}/ubuntu/+archive/primary/+sourcepub/999");
 
         let url_mock = server
-            .mock("GET", "/ubuntu/+archive/primary/+sourcepub/18891390")
-            .match_query(mockito::Matcher::UrlEncoded(
-                "ws.op".into(),
-                "changelogUrl".into(),
-            ))
-            .with_status(200)
-            .with_body(serde_json::Value::String(format!("{base}/+files/changelog")).to_string())
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/ubuntu/+archive/primary/+sourcepub/18891390")
+                    .query_param("ws.op", "changelogUrl");
+                then.status(200).body(
+                    serde_json::Value::String(format!("{base}/+files/changelog")).to_string(),
+                );
+            })
             .await;
         let null_mock = server
-            .mock("GET", "/ubuntu/+archive/primary/+sourcepub/999")
-            .match_query(mockito::Matcher::UrlEncoded(
-                "ws.op".into(),
-                "changelogUrl".into(),
-            ))
-            .with_status(200)
-            .with_body("null")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/ubuntu/+archive/primary/+sourcepub/999")
+                    .query_param("ws.op", "changelogUrl");
+                then.status(200).body("null");
+            })
             .await;
         let text_mock = server
-            .mock("GET", "/+files/changelog")
-            .with_status(200)
-            .with_body("unbound (1.19.2-1ubuntu3.12) noble-security; urgency=medium\n\n  * Fix bug.\n\n -- Allen Huang <allen.huang@canonical.com>  Wed, 14 Oct 2026 22:26:11 +0100\n")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/+files/changelog");
+                then.status(200).body("unbound (1.19.2-1ubuntu3.12) noble-security; urgency=medium\n\n  * Fix bug.\n\n -- Allen Huang <allen.huang@canonical.com>  Wed, 14 Oct 2026 22:26:11 +0100\n");
+            })
             .await;
 
         let client = LaunchpadClient::anonymous().with_base_url(base);
@@ -1347,9 +1345,9 @@ mod tests {
             None
         );
 
-        url_mock.assert_async().await;
-        null_mock.assert_async().await;
-        text_mock.assert_async().await;
+        url_mock.assert_calls_async(1).await;
+        null_mock.assert_calls_async(1).await;
+        text_mock.assert_calls_async(1).await;
     }
 
     #[test]
@@ -1443,21 +1441,13 @@ mod tests {
 
     #[tokio::test]
     async fn get_source_file_urls_and_changelog_url_reject_cross_origin_self_link() {
-        let mut api = mockito::Server::new_async().await;
-        let mut foreign = mockito::Server::new_async().await;
-        let api_hit = api
-            .mock("GET", mockito::Matcher::Any)
-            .expect(0)
-            .create_async()
-            .await;
-        let foreign_hit = foreign
-            .mock("GET", mockito::Matcher::Any)
-            .expect(0)
-            .create_async()
-            .await;
+        let api = MockServer::start_async().await;
+        let foreign = MockServer::start_async().await;
+        let api_hit = crate::test_support::mock_never_any(&api).await;
+        let foreign_hit = crate::test_support::mock_never_foreign(&foreign).await;
 
-        let client = test_client_with_optional_auth(api.url(), "tok", "topsecret");
-        let foreign_link = format!("{}/ubuntu/+sourcepub/1", foreign.url());
+        let client = test_client_with_optional_auth(api.base_url(), "tok", "topsecret");
+        let foreign_link = format!("{}/ubuntu/+sourcepub/1", foreign.base_url());
 
         let files_err = get_source_file_urls(&client, &foreign_link)
             .await
@@ -1487,8 +1477,8 @@ mod tests {
         assert!(binaries_err.contains("cross-origin"), "{binaries_err}");
         assert!(!binaries_err.contains("topsecret"), "{binaries_err}");
 
-        api_hit.assert_async().await;
-        foreign_hit.assert_async().await;
+        api_hit.assert_calls_async(0).await;
+        foreign_hit.assert_calls_async(0).await;
     }
 
     #[test]
@@ -1519,19 +1509,30 @@ mod tests {
 
     #[tokio::test]
     async fn search_published_sources_sends_repeated_status_filters() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let body = serde_json::json!({"start": 0, "total_size": 0, "entries": []});
         let mock = server
-            .mock("GET", "/ubuntu/+archive/primary")
-            .match_query(mockito::Matcher::Regex(
-                "status=Published&status=Superseded&status=Pending".into(),
-            ))
-            .with_status(200)
-            .with_body(body.to_string())
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/ubuntu/+archive/primary")
+                    .query_param("ws.op", "getPublishedSources")
+                    .is_true(|req| {
+                        let statuses: Vec<String> = req
+                            .query_params()
+                            .into_iter()
+                            .filter(|(k, _)| k == "status")
+                            .map(|(_, v)| v)
+                            .collect();
+                        statuses == ["Published", "Superseded", "Pending"]
+                            && req.uri().query().is_some_and(|q| {
+                                q.contains("status=Published&status=Superseded&status=Pending")
+                            })
+                    });
+                then.status(200).body(body.to_string());
+            })
             .await;
 
-        let client = LaunchpadClient::anonymous().with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.base_url());
         let params = SourceSearchParams {
             statuses: &["Published", "Superseded", "Pending"],
             ..Default::default()
@@ -1540,13 +1541,13 @@ mod tests {
             .await
             .unwrap();
         assert!(found.value.entries.is_empty());
-        mock.assert_async().await;
+        mock.assert_calls_async(1).await;
     }
 
     #[tokio::test]
     async fn get_source_builds_raw_requests_getbuilds() {
-        let mut server = mockito::Server::new_async().await;
-        let base = server.url();
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
         let pub_link = format!("{base}/ubuntu/+archive/primary/+sourcepub/18893206");
         let body = serde_json::json!({
             "start": 0,
@@ -1579,14 +1580,12 @@ mod tests {
             ]
         });
         let mock = server
-            .mock("GET", "/ubuntu/+archive/primary/+sourcepub/18893206")
-            .match_query(mockito::Matcher::UrlEncoded(
-                "ws.op".into(),
-                "getBuilds".into(),
-            ))
-            .with_status(200)
-            .with_body(body.to_string())
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/ubuntu/+archive/primary/+sourcepub/18893206")
+                    .query_param("ws.op", "getBuilds");
+                then.status(200).body(body.to_string());
+            })
             .await;
 
         let client = LaunchpadClient::anonymous().with_base_url(base);
@@ -1602,41 +1601,40 @@ mod tests {
 
         let builds = get_source_builds(&client, &pub_link).await.unwrap();
         assert_eq!(builds, found.value);
-        mock.expect(2).assert_async().await;
+        mock.assert_calls_async(2).await;
     }
 
     #[tokio::test]
     async fn source_has_active_binaries_uses_one_entry_page() {
-        let mut server = mockito::Server::new_async().await;
-        let base = server.url();
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
         let with_binaries = "/ubuntu/+archive/primary/+sourcepub/18893206";
         let without_binaries = "/ubuntu/+archive/primary/+sourcepub/18973252";
 
         let has_mock = server
-            .mock("GET", with_binaries)
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getPublishedBinaries".into()),
-                mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()),
-            ]))
-            .with_status(200)
-            .with_body(
-                serde_json::json!({
-                    "start": 0,
-                    "entries": [{"binary_package_name": "mutter"}]
-                })
-                .to_string(),
-            )
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path(with_binaries)
+                    .query_param("ws.op", "getPublishedBinaries")
+                    .query_param("ws.size", "1");
+                then.status(200).body(
+                    serde_json::json!({
+                        "start": 0,
+                        "entries": [{"binary_package_name": "mutter"}]
+                    })
+                    .to_string(),
+                );
+            })
             .await;
         let none_mock = server
-            .mock("GET", without_binaries)
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getPublishedBinaries".into()),
-                mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()),
-            ]))
-            .with_status(200)
-            .with_body(serde_json::json!({"start": 0, "entries": []}).to_string())
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path(without_binaries)
+                    .query_param("ws.op", "getPublishedBinaries")
+                    .query_param("ws.size", "1");
+                then.status(200)
+                    .body(serde_json::json!({"start": 0, "entries": []}).to_string());
+            })
             .await;
 
         let client = LaunchpadClient::anonymous().with_base_url(base.clone());
@@ -1651,27 +1649,19 @@ mod tests {
                 .unwrap()
         );
 
-        has_mock.assert_async().await;
-        none_mock.assert_async().await;
+        has_mock.assert_calls_async(1).await;
+        none_mock.assert_calls_async(1).await;
     }
 
     #[tokio::test]
     async fn get_source_builds_and_binaries_reject_cross_origin_self_link() {
-        let mut api = mockito::Server::new_async().await;
-        let mut foreign = mockito::Server::new_async().await;
-        let api_hit = api
-            .mock("GET", mockito::Matcher::Any)
-            .expect(0)
-            .create_async()
-            .await;
-        let foreign_hit = foreign
-            .mock("GET", mockito::Matcher::Any)
-            .expect(0)
-            .create_async()
-            .await;
+        let api = MockServer::start_async().await;
+        let foreign = MockServer::start_async().await;
+        let api_hit = crate::test_support::mock_never_any(&api).await;
+        let foreign_hit = crate::test_support::mock_never_foreign(&foreign).await;
 
-        let client = test_client_with_optional_auth(api.url(), "tok", "topsecret");
-        let foreign_link = format!("{}/ubuntu/+sourcepub/1?token=leak", foreign.url());
+        let client = test_client_with_optional_auth(api.base_url(), "tok", "topsecret");
+        let foreign_link = format!("{}/ubuntu/+sourcepub/1?token=leak", foreign.base_url());
 
         for err in [
             get_source_builds(&client, &foreign_link).await.unwrap_err(),
@@ -1688,8 +1678,8 @@ mod tests {
             assert!(!msg.contains("token=leak"), "{msg}");
         }
 
-        api_hit.assert_async().await;
-        foreign_hit.assert_async().await;
+        api_hit.assert_calls_async(0).await;
+        foreign_hit.assert_calls_async(0).await;
     }
 
     #[test]
@@ -1796,9 +1786,9 @@ mod tests {
 
     #[tokio::test]
     async fn ppa_build_records_single_build_and_retry_apis() {
-        let mut server = mockito::Server::new_async().await;
-        let mut foreign = mockito::Server::new_async().await;
-        let base = server.url();
+        let server = MockServer::start_async().await;
+        let foreign = MockServer::start_async().await;
+        let base = server.base_url();
         let build_path = "/~jdoe/+archive/ubuntu/myppa/+build/42";
         let build_link = format!("{base}{build_path}");
         let primary_path = "/ubuntu/+archive/primary/+build/99";
@@ -1815,59 +1805,56 @@ mod tests {
             "pocket": "Release",
         });
         let records_mock = server
-            .mock("GET", "/~jdoe/+archive/ubuntu/myppa")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getBuildRecords".into()),
-                mockito::Matcher::UrlEncoded("build_state".into(), "Failed to build".into()),
-                mockito::Matcher::UrlEncoded("pocket".into(), "Release".into()),
-                mockito::Matcher::UrlEncoded("source_name".into(), "mutter".into()),
-                mockito::Matcher::UrlEncoded("ws.size".into(), "1".into()),
-            ]))
-            .with_status(200)
-            .with_body(
-                serde_json::json!({
-                    "start": 0,
-                    "entries": [failed_entry],
-                    "next_collection_link": format!("{base}{page2_path}"),
-                })
-                .to_string(),
-            )
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/~jdoe/+archive/ubuntu/myppa")
+                    .query_param("ws.op", "getBuildRecords")
+                    .query_param("build_state", "Failed to build")
+                    .query_param("pocket", "Release")
+                    .query_param("source_name", "mutter")
+                    .query_param("ws.size", "1");
+                then.status(200).body(
+                    serde_json::json!({
+                        "start": 0,
+                        "entries": [failed_entry],
+                        "next_collection_link": format!("{base}{page2_path}"),
+                    })
+                    .to_string(),
+                );
+            })
             .await;
         let page2_mock = server
-            .mock("GET", "/~jdoe/+archive/ubuntu/myppa")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getBuildRecords".into()),
-                mockito::Matcher::UrlEncoded("ws.start".into(), "1".into()),
-            ]))
-            .with_status(200)
-            .with_body(serde_json::json!({"start": 1, "entries": []}).to_string())
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/~jdoe/+archive/ubuntu/myppa")
+                    .query_param("ws.op", "getBuildRecords")
+                    .query_param("ws.start", "1");
+                then.status(200)
+                    .body(serde_json::json!({"start": 1, "entries": []}).to_string());
+            })
             .await;
         let ppa_build_mock = server
-            .mock("GET", build_path)
-            .with_status(200)
-            .with_body(failed_entry.to_string())
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path(build_path);
+                then.status(200)
+                    .body(failed_entry.to_string())
+                    .up_to_n_times(1);
+            })
             .await;
         let primary_build_mock = server
-            .mock("GET", primary_path)
-            .with_status(200)
-            .with_body(
-                serde_json::json!({
-                    "self_link": format!("{base}{primary_path}"),
-                    "buildstate": "Successfully built",
-                    "can_be_retried": false,
-                })
-                .to_string(),
-            )
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path(primary_path);
+                then.status(200).body(
+                    serde_json::json!({
+                        "self_link": format!("{base}{primary_path}"),
+                        "buildstate": "Successfully built",
+                        "can_be_retried": false,
+                    })
+                    .to_string(),
+                );
+            })
             .await;
-        let foreign_mock = foreign
-            .mock("GET", mockito::Matcher::Any)
-            .expect(0)
-            .create_async()
-            .await;
+        let foreign_mock = crate::test_support::mock_never_foreign(&foreign).await;
 
         let client = test_client_with_optional_auth(base.clone(), "tok", "topsecret");
 
@@ -1904,7 +1891,7 @@ mod tests {
         // Cross-origin build self_links and next_collection_link are rejected before network I/O.
         let foreign_link = format!(
             "{}/~jdoe/+archive/ubuntu/myppa/+build/42?tok=leak",
-            foreign.url()
+            foreign.base_url()
         );
         for err in [
             get_build_raw(&client, &foreign_link).await.unwrap_err(),
@@ -1931,44 +1918,49 @@ mod tests {
                 "pocket": "Release",
             });
             let retry_post_mock = server
-                .mock("POST", build_path)
-                .match_body(mockito::Matcher::UrlEncoded("ws.op".into(), "retry".into()))
-                .with_status(200)
-                .with_body("")
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(POST)
+                        .path(build_path)
+                        .form_urlencoded_tuple("ws.op", "retry");
+                    then.status(200).body("").up_to_n_times(1);
+                })
                 .await;
             let retry_readback_mock = server
-                .mock("GET", build_path)
-                .with_status(200)
-                .with_body(retried_entry.to_string())
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(GET).path(build_path);
+                    then.status(200)
+                        .body(retried_entry.to_string())
+                        .up_to_n_times(1);
+                })
                 .await;
 
             let retried = retry_build_raw(&client, &build_link).await.unwrap();
             assert_eq!(retried.value.buildstate.as_deref(), Some("Needs building"));
-            retry_post_mock.assert_async().await;
-            retry_readback_mock.assert_async().await;
+            retry_post_mock.assert_calls_async(1).await;
+            retry_readback_mock.assert_calls_async(1).await;
 
             // Read-back failure after successful retry yields LpError::Partial.
             let retry_partial_post = server
-                .mock("POST", build_path)
-                .match_body(mockito::Matcher::UrlEncoded("ws.op".into(), "retry".into()))
-                .with_status(200)
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(POST)
+                        .path(build_path)
+                        .form_urlencoded_tuple("ws.op", "retry");
+                    then.status(200).up_to_n_times(1);
+                })
                 .await;
             let retry_partial_get = server
-                .mock("GET", build_path)
-                .with_status(500)
-                .with_body("readback failed")
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(GET).path(build_path);
+                    then.status(500).body("readback failed").up_to_n_times(1);
+                })
                 .await;
             let partial_err = retry_build_raw(&client, &build_link).await.unwrap_err();
             assert!(
                 matches!(partial_err, crate::error::LpError::Partial(_)),
                 "{partial_err:?}"
             );
-            retry_partial_post.assert_async().await;
-            retry_partial_get.assert_async().await;
+            retry_partial_post.assert_calls_async(1).await;
+            retry_partial_get.assert_calls_async(1).await;
 
             for err in [
                 retry_build(&client, &foreign_link).await.unwrap_err(),
@@ -1981,29 +1973,20 @@ mod tests {
             }
         }
 
-        records_mock.assert_async().await;
-        page2_mock.assert_async().await;
-        ppa_build_mock.assert_async().await;
-        primary_build_mock.assert_async().await;
-        foreign_mock.assert_async().await;
+        records_mock.assert_calls_async(1).await;
+        page2_mock.assert_calls_async(1).await;
+        ppa_build_mock.assert_calls_async(1).await;
+        primary_build_mock.assert_calls_async(1).await;
+        foreign_mock.assert_calls_async(0).await;
     }
 
     #[tokio::test]
     async fn build_urls_and_responses_reject_non_build_targets() {
-        let mut server = mockito::Server::new_async().await;
-        let base = server.url();
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
         let client = LaunchpadClient::anonymous().with_base_url(base.clone());
 
-        let no_requests = server
-            .mock("GET", mockito::Matcher::Any)
-            .expect(0)
-            .create_async()
-            .await;
-        let no_posts = server
-            .mock("POST", mockito::Matcher::Any)
-            .expect(0)
-            .create_async()
-            .await;
+        let no_requests = crate::test_support::mock_never_any(&server).await;
 
         let authed_host = base
             .strip_prefix("http://")
@@ -2034,20 +2017,21 @@ mod tests {
             }
         }
 
-        no_requests.assert_async().await;
-        no_posts.assert_async().await;
+        no_requests.assert_calls_async(0).await;
+        no_requests.delete_async().await;
 
         let wrong_type_mock = server
-            .mock("GET", "/~jdoe/+archive/ubuntu/myppa/+build/77")
-            .with_status(200)
-            .with_body(
-                serde_json::json!({
-                    "self_link": format!("{base}/~jdoe/+archive/ubuntu/myppa/+build/77"),
-                    "resource_type_link": format!("{base}/#distro_series"),
-                })
-                .to_string(),
-            )
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/~jdoe/+archive/ubuntu/myppa/+build/77");
+                then.status(200).body(
+                    serde_json::json!({
+                        "self_link": format!("{base}/~jdoe/+archive/ubuntu/myppa/+build/77"),
+                        "resource_type_link": format!("{base}/#distro_series"),
+                    })
+                    .to_string(),
+                );
+            })
             .await;
         let wrong_type_err = get_build_raw(
             &client,
@@ -2059,13 +2043,14 @@ mod tests {
             matches!(wrong_type_err, LpError::Usage(_)),
             "{wrong_type_err:?}"
         );
-        wrong_type_mock.assert_async().await;
+        wrong_type_mock.assert_calls_async(1).await;
 
         let empty_obj_mock = server
-            .mock("GET", "/~jdoe/+archive/ubuntu/myppa/+build/78")
-            .with_status(200)
-            .with_body("{}")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/~jdoe/+archive/ubuntu/myppa/+build/78");
+                then.status(200).body("{}");
+            })
             .await;
         let empty_err = get_build_raw(
             &client,
@@ -2074,6 +2059,6 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(empty_err, LpError::Usage(_)), "{empty_err:?}");
-        empty_obj_mock.assert_async().await;
+        empty_obj_mock.assert_calls_async(1).await;
     }
 }

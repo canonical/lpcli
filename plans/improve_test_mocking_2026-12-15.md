@@ -1,7 +1,7 @@
 # Plan: Complete `httpmock` Migration and Recorded-Fixture Replay
 
 - **Date:** 2026-12-15
-- **Status:** In progress — Phases 1–2 complete (2026-12-15); Phases 3–5 pending.
+- **Status:** In progress — Phases 1–3 complete (2026-12-15); Phases 4–5 pending.
 - **Issue:** [#77 — Improve test mocking frameworks](https://github.com/canonical/lpcli/issues/77)
 - **Prior work:** PR [#88](https://github.com/canonical/lpcli/pull/88) (merged 2026-11-26) added `httpmock 0.9.0` (`default-features = false`), created `tests/support/mod.rs`, recorded 3 fixtures under `tests/fixtures/raw_read_domains/`, and migrated `tests/raw_read_domains.rs`.
 - **Baseline:** lpcli 0.6.1
@@ -167,7 +167,7 @@ Each phase is sized for an independent, bisectable PR that passes the full CI ma
 3. Update file-header doc comments in `tests/*.rs` to replace `(mockito)` references.
 4. Verify `tests/` compiles and passes under both `--all-features` and `--no-default-features`, and confirm zero `mockito` references remain under `tests/`.
 
-### Phase 3: Migrate Library Inline Unit Tests (`src/`)
+### Phase 3: Migrate Library Inline Unit Tests (`src/`) *(Complete — 2026-12-15)*
 1. Migrate smaller library modules: `src/bugs.rs` (2), `src/download.rs` (3), `src/status.rs` (6), `src/git.rs` (12), `src/snaps.rs` (12) — using `.up_to_n_times(1)` or `.delete_async()` for sequential mocks on shared paths.
 2. Migrate `src/packages.rs` (25) — preserving exact repeated-status query verification and `authentication` feature gates.
 3. Migrate `src/client.rs` (49) — updating `token_header` helper to `header_matches`, auditing every sequential retry/re-auth mock for `.up_to_n_times(...)`, and preserving `authentication` feature gates.
@@ -178,7 +178,7 @@ Each phase is sized for an independent, bisectable PR that passes the full CI ma
 1. Consolidate shared CLI mock helpers (in `src/bin/lpcli/tests.rs` or `src/bin/lpcli/tests/mock_support.rs`):
    - Switch `mock_read_client` from `&mockito::Server` to `&httpmock::MockServer` (both `#[cfg(feature = "authentication")]` and `#[cfg(not(feature = "authentication"))]`).
    - Remove `isolated_mock_server()`.
-   - Provide shared `rebase`, `stable`, `mock_get`, `assert_calls_at_least`, and `assert_calls_at_most` helpers to remove copy-paste across the phase test files.
+   - Provide shared `rebase`, `stable`, `mock_get` (enforcing `assert!(!path.contains('?'))`), `mock_never`, `mock_never_any`, `assert_calls_at_least`, and `assert_calls_at_most` helpers to remove copy-paste across the phase test files.
 2. Migrate `src/bin/lpcli/tests.rs` (25) and the 10 snapshot test files in three clean batches:
    - **Batch A:** `phase1_bug.rs` (31), `phase2_accessibility.rs` (24), `phase3_visual_polish.rs` (5).
    - **Batch B:** `phase1_builds.rs` (38), `phase1_read_domains.rs` (22), `phase1_queue.rs` (18).
@@ -201,7 +201,7 @@ Each phase is sized for an independent, bisectable PR that passes the full CI ma
 |---|---|---|
 | **Unbounded `httpmock` mocks shadowing sequential mocks** | Unlike `mockito` (whose default `.expect(1)` auto-exhausts), an `httpmock` mock without `.up_to_n_times(n)` keeps matching forever, and `httpmock` always picks the earliest-registered matching mock. | Explicitly audit every test registering >= 2 mocks for the same `(method, path)`, add `.up_to_n_times(n)` or `.delete_async().await`, and order specific/guard mocks before broader ones. |
 | **Unmatched requests returning 404 instead of 501** | `httpmock` returns HTTP 404 for unmatched requests (unlike `mockito`'s 501), which `lpcli` maps to `LpError::NotFound`, so a broken mock in a not-found test could pass by accident. | Require every test expecting `LpError::NotFound` to assert its mock's call count (`assert_async()` / `assert_calls_async(n)`). |
-| **Embedded `?query` strings in `when.path(...)`** | `httpmock`'s `path()` matches path only; passing `/bugs/bugtrackers?ws.op=...` silently never matches and returns 404. | Enforce `assert!(!path.contains('?'))` inside all shared `tests/support/mod.rs` helpers (and `mock_json_get` in `tests/bug_watch_remote.rs`) and verify with `git grep` that no `.path("...?")` exists. |
+| **Embedded `?query` strings in `when.path(...)`** | `httpmock`'s `path()` matches path only; passing `/bugs/bugtrackers?ws.op=...` silently never matches and returns 404. | Enforce `assert!(!path.contains('?'))` inside shared helpers in `tests/support/mod.rs`, `src/test_support.rs`, and the Phase 4 CLI test helpers (plus `mock_json_get` in `tests/bug_watch_remote.rs`), and verify with `git grep` that no `.path("...?")` exists. |
 | **Snapshot drift during CLI migration** | Accidental changes to mocked JSON payloads or URL redaction could alter `insta` snapshots. | Run all Phase 4 tests with `INSTA_UPDATE=no` and keep mocked JSON payloads identical to existing tests. |
 | **Dead-code warnings in `tests/support/mod.rs`** | Cargo compiles `mod support;` separately for each integration test binary, flagging unused methods under `-D warnings`. | Annotate shared helper items in `tests/support/mod.rs` with `#[allow(dead_code)]` and verify `cargo clippy --all-targets -- -D warnings` in both feature modes. |
 | **Parallel test races when `LPCLI_RECORD_FIXTURES=1`** | Concurrent tests writing the same fixture file could corrupt JSON. | Deduplicate per path in-process and use temp-file + atomic rename (D4). |

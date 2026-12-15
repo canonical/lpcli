@@ -2017,6 +2017,11 @@ mod tests {
     #[cfg(feature = "authentication")]
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use httpmock::Method::GET;
+    #[cfg(feature = "authentication")]
+    use httpmock::Method::{DELETE, PATCH, POST};
+    use httpmock::MockServer;
+
     #[cfg(feature = "authentication")]
     #[derive(Debug, Default)]
     struct TestSessionState {
@@ -2072,8 +2077,8 @@ mod tests {
     }
 
     #[cfg(feature = "authentication")]
-    fn token_header(token: &str) -> mockito::Matcher {
-        mockito::Matcher::Regex(format!(r#"oauth_token="{token}""#))
+    fn token_header(token: &str) -> String {
+        format!(r#"oauth_token="{token}""#)
     }
 
     const HTTP_DATE: &str = "Sun, 06 Nov 1994 08:49:37 GMT";
@@ -2474,7 +2479,7 @@ mod tests {
     /// Verify that unauthenticated clients send no credentials and report not hardware-bound.
     #[tokio::test]
     async fn anonymous_client_sends_public_requests_without_credentials() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let clients = [
             LaunchpadClient::anonymous(),
             LaunchpadClient::default(),
@@ -2482,24 +2487,25 @@ mod tests {
             LaunchpadClient::new(None),
         ];
         let public = server
-            .mock("GET", "/public")
-            .match_header("authorization", mockito::Matcher::Missing)
-            .with_status(200)
-            .with_body(r#"{"name":"ubuntu"}"#)
-            .expect(clients.len())
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/public")
+                    .header_missing("authorization");
+                then.status(200).body(r#"{"name":"ubuntu"}"#);
+            })
             .await;
 
+        let client_count = clients.len();
         for client in clients {
             assert!(!client.is_hardware_bound());
             let entry: serde_json::Value = client
-                .with_base_url(server.url())
+                .with_base_url(server.base_url())
                 .get("/public")
                 .await
                 .unwrap();
             assert_eq!(entry["name"], "ubuntu");
         }
-        public.assert_async().await;
+        public.assert_calls_async(client_count).await;
     }
 
     #[test]
@@ -2515,13 +2521,14 @@ mod tests {
     #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn successful_create_without_location_is_partial() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let mock = server
-            .mock("POST", "/bugs")
-            .with_status(201)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST).path("/bugs");
+                then.status(201);
+            })
             .await;
-        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let client = LaunchpadClient::new(None).with_base_url(server.base_url());
         let error = client
             .post_created_location("/bugs", &HashMap::from([("ws.op", "createBug")]))
             .await
@@ -2529,45 +2536,44 @@ mod tests {
         assert_eq!(error.kind(), crate::error::ErrorKind::Partial);
         assert_eq!(error.exit_code(), 7);
         assert!(error.to_string().contains("may already have succeeded"));
-        mock.assert_async().await;
+        mock.assert_calls_async(1).await;
     }
 
     #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn successful_create_with_malformed_location_is_partial() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let post = server
-            .mock("POST", "/bugs")
-            .with_status(201)
-            .with_header("location", "http://[invalid")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST).path("/bugs");
+                then.status(201).header("location", "http://[invalid");
+            })
             .await;
-        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let client = LaunchpadClient::new(None).with_base_url(server.base_url());
         let error = client
             .post_created_location("/bugs", &HashMap::from([("ws.op", "createBug")]))
             .await
             .unwrap_err();
         assert_eq!(error.exit_code(), 7);
         assert!(error.to_string().contains("configured API origin"));
-        post.assert_async().await;
+        post.assert_calls_async(1).await;
     }
 
     #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn successful_create_with_foreign_location_is_partial_without_fetching_it() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
+        let foreign = MockServer::start_async().await;
         let post = server
-            .mock("POST", "/bugs")
-            .with_status(201)
-            .with_header("location", "https://evil.example/resource")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST).path("/bugs");
+                then.status(201)
+                    .header("location", format!("{}/resource", foreign.base_url()));
+            })
             .await;
-        let foreign = server
-            .mock("GET", mockito::Matcher::Any)
-            .expect(0)
-            .create_async()
-            .await;
-        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let foreign_hit = crate::test_support::mock_never_foreign(&foreign).await;
+        let api_get = crate::test_support::mock_never(&server, GET, "/resource").await;
+        let client = LaunchpadClient::new(None).with_base_url(server.base_url());
         let error = client
             .post_created_location("/bugs", &HashMap::from([("ws.op", "createBug")]))
             .await
@@ -2579,8 +2585,9 @@ mod tests {
                 .to_string()
                 .contains("not on the configured API origin")
         );
-        post.assert_async().await;
-        foreign.assert_async().await;
+        post.assert_calls_async(1).await;
+        foreign_hit.assert_calls_async(0).await;
+        api_get.assert_calls_async(0).await;
     }
 
     #[cfg(feature = "authentication")]
@@ -2637,21 +2644,19 @@ mod tests {
     #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn foreign_created_location_is_never_signed_or_fetched() {
-        let mut api = mockito::Server::new_async().await;
-        let mut foreign = mockito::Server::new_async().await;
+        let api = MockServer::start_async().await;
+        let foreign = MockServer::start_async().await;
         let create = api
-            .mock("POST", "/bugs/42")
-            .with_status(201)
-            .with_header("location", &format!("{}/bugs/42/+watch/7", foreign.url()))
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST).path("/bugs/42");
+                then.status(201).header(
+                    "location",
+                    format!("{}/bugs/42/+watch/7", foreign.base_url()),
+                );
+            })
             .await;
-        let foreign_request = foreign
-            .mock("GET", mockito::Matcher::Any)
-            .expect(0)
-            .create_async()
-            .await;
-        let client = test_client_with_optional_auth(api.url(), "token", "secret");
+        let foreign_request = crate::test_support::mock_never_foreign(&foreign).await;
+        let client = test_client_with_optional_auth(api.base_url(), "token", "secret");
         let params = HashMap::from([("ws.op", "addWatch")]);
         let error = client
             .post_created_location("/bugs/42", &params)
@@ -2662,8 +2667,8 @@ mod tests {
             "unexpected error: {error:?}"
         );
         assert!(!error.to_string().contains("secret"));
-        create.assert_async().await;
-        foreign_request.assert_async().await;
+        create.assert_calls_async(1).await;
+        foreign_request.assert_calls_async(0).await;
     }
 
     #[test]
@@ -2678,26 +2683,28 @@ mod tests {
     #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn signed_get_retries_once_and_invalidates_each_rejected_generation() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let first = server
-            .mock("GET", "/item")
-            .match_header("authorization", token_header("token1"))
-            .with_status(401)
-            .with_body("Expired token (token1)")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/item")
+                    .header_matches("authorization", token_header("token1"));
+                then.status(401).body("Expired token (token1)");
+            })
             .await;
         let second = server
-            .mock("GET", "/item")
-            .match_header("authorization", token_header("token2"))
-            .with_status(401)
-            .with_body("Unknown access token (token2)")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/item")
+                    .header_matches("authorization", token_header("token2"));
+                then.status(401).body("Unknown access token (token2)");
+            })
             .await;
-        let (client, session) = test_hardware_client(&server.url());
+        let (client, session) = test_hardware_client(&server.base_url());
         let result: Result<serde_json::Value> = client.get("item").await;
         assert!(matches!(result, Err(LpError::Api { status: 401, .. })));
-        first.assert_async().await;
-        second.assert_async().await;
+        first.assert_calls_async(1).await;
+        second.assert_calls_async(1).await;
         let state = session.state.lock().await;
         assert_eq!(state.minted, 2);
         assert_eq!(
@@ -2714,26 +2721,28 @@ mod tests {
     #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn get_recovers_after_persistent_invalidation_failure() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let rejected = server
-            .mock("GET", "/item")
-            .match_header("authorization", token_header("token1"))
-            .with_status(401)
-            .with_body("Expired token")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/item")
+                    .header_matches("authorization", token_header("token1"));
+                then.status(401).body("Expired token");
+            })
             .await;
         let fresh = server
-            .mock("GET", "/item")
-            .match_header("authorization", token_header("token2"))
-            .with_status(200)
-            .with_body("{}")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/item")
+                    .header_matches("authorization", token_header("token2"));
+                then.status(200).body("{}");
+            })
             .await;
-        let (client, session) = test_hardware_client(&server.url());
+        let (client, session) = test_hardware_client(&server.base_url());
         session.fail_invalidation.store(true, Ordering::SeqCst);
         let _: serde_json::Value = client.get("item").await.unwrap();
-        rejected.assert_async().await;
-        fresh.assert_async().await;
+        rejected.assert_calls_async(1).await;
+        fresh.assert_calls_async(1).await;
         let state = session.state.lock().await;
         assert_eq!(state.minted, 2);
         assert_eq!(state.rejected[0].access_token.token, "token1");
@@ -2743,29 +2752,32 @@ mod tests {
     #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn get_and_mutation_rejections_survive_invalidation_failure() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let first = server
-            .mock("GET", "/item")
-            .match_header("authorization", token_header("token1"))
-            .with_status(401)
-            .with_body("Expired token")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/item")
+                    .header_matches("authorization", token_header("token1"));
+                then.status(401).body("Expired token");
+            })
             .await;
         let second = server
-            .mock("GET", "/item")
-            .match_header("authorization", token_header("token2"))
-            .with_status(401)
-            .with_body("Unknown access token")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/item")
+                    .header_matches("authorization", token_header("token2"));
+                then.status(401).body("Unknown access token");
+            })
             .await;
         let mutation = server
-            .mock("POST", "/item")
-            .match_header("authorization", token_header("token3"))
-            .with_status(401)
-            .with_body("Expired token")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/item")
+                    .header_matches("authorization", token_header("token3"));
+                then.status(401).body("Expired token");
+            })
             .await;
-        let (client, session) = test_hardware_client(&server.url());
+        let (client, session) = test_hardware_client(&server.base_url());
         session.fail_invalidation.store(true, Ordering::SeqCst);
         let result: Result<serde_json::Value> = client.get("item").await;
         assert!(
@@ -2776,7 +2788,7 @@ mod tests {
             matches!(result, Err(LpError::Api { status: 401, message }) if message == "Expired token")
         );
         for mock in [first, second, mutation] {
-            mock.assert_async().await;
+            mock.assert_calls_async(1).await;
         }
         let state = session.state.lock().await;
         assert_eq!(state.minted, 3);
@@ -2787,36 +2799,40 @@ mod tests {
     #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn delayed_raw_response_does_not_invalidate_renewed_credentials() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let old = server
-            .mock("POST", "/old")
-            .match_header("authorization", token_header("token1"))
-            .with_status(401)
-            .with_body("Unknown access token")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/old")
+                    .header_matches("authorization", token_header("token1"));
+                then.status(401).body("Unknown access token");
+            })
             .await;
         let expired = server
-            .mock("GET", "/rotate")
-            .match_header("authorization", token_header("token1"))
-            .with_status(401)
-            .with_body("Expired token")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/rotate")
+                    .header_matches("authorization", token_header("token1"));
+                then.status(401).body("Expired token");
+            })
             .await;
         let renewed = server
-            .mock("GET", "/rotate")
-            .match_header("authorization", token_header("token2"))
-            .with_status(200)
-            .with_body("{}")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/rotate")
+                    .header_matches("authorization", token_header("token2"));
+                then.status(200).body("{}");
+            })
             .await;
         let check = server
-            .mock("GET", "/check")
-            .match_header("authorization", token_header("token2"))
-            .with_status(200)
-            .with_body("{}")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/check")
+                    .header_matches("authorization", token_header("token2"));
+                then.status(200).body("{}");
+            })
             .await;
-        let (client, session) = test_hardware_client(&server.url());
+        let (client, session) = test_hardware_client(&server.base_url());
         let delayed_client = client.clone();
         let old_url = client.url("old");
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
@@ -2839,7 +2855,7 @@ mod tests {
         ));
         let _: serde_json::Value = client.get("check").await.unwrap();
         for mock in [old, expired, renewed, check] {
-            mock.assert_async().await;
+            mock.assert_calls_async(1).await;
         }
         let state = session.state.lock().await;
         assert_eq!(state.minted, 2);
@@ -2857,37 +2873,41 @@ mod tests {
     #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn unsigned_and_unrelated_errors_do_not_invalidate_or_retry() {
-        let mut api = mockito::Server::new_async().await;
-        let mut foreign = mockito::Server::new_async().await;
+        let api = MockServer::start_async().await;
+        let foreign = MockServer::start_async().await;
         let permission = api
-            .mock("GET", "/permission")
-            .match_header("authorization", token_header("token1"))
-            .with_status(401)
-            .with_body("Unauthorized: missing permission")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/permission")
+                    .header_matches("authorization", token_header("token1"));
+                then.status(401).body("Unauthorized: missing permission");
+            })
             .await;
         let non_401 = api
-            .mock("GET", "/other")
-            .match_header("authorization", token_header("token1"))
-            .with_status(403)
-            .with_body("Expired token")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/other")
+                    .header_matches("authorization", token_header("token1"));
+                then.status(403).body("Expired token");
+            })
             .await;
         let unsigned = foreign
-            .mock("GET", "/foreign")
-            .match_header("authorization", mockito::Matcher::Missing)
-            .with_status(401)
-            .with_body("Expired token")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/foreign")
+                    .header_missing("authorization");
+                then.status(401).body("Expired token");
+            })
             .await;
-        let (client, session) = test_hardware_client(&api.url());
+        let (client, session) = test_hardware_client(&api.base_url());
         let _: Result<serde_json::Value> = client.get("permission").await;
         let _: Result<serde_json::Value> = client.get("other").await;
-        let result: Result<serde_json::Value> =
-            client.get_url(&format!("{}/foreign", foreign.url())).await;
+        let result: Result<serde_json::Value> = client
+            .get_url(&format!("{}/foreign", foreign.base_url()))
+            .await;
         assert!(matches!(result, Err(LpError::Api { status: 401, .. })));
         for mock in [permission, non_401, unsigned] {
-            mock.assert_async().await;
+            mock.assert_calls_async(1).await;
         }
         let state = session.state.lock().await;
         assert_eq!(state.minted, 1);
@@ -2897,51 +2917,53 @@ mod tests {
     #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn cross_origin_redirects_never_attribute_unsigned_rejections_to_the_token() {
-        let mut api = mockito::Server::new_async().await;
-        let mut foreign = mockito::Server::new_async().await;
+        let api = MockServer::start_async().await;
+        let foreign = MockServer::start_async().await;
         let outward = api
-            .mock("GET", "/outward")
-            .match_header("authorization", token_header("token1"))
-            .with_status(302)
-            .with_header("location", &format!("{}/reject", foreign.url()))
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/outward")
+                    .header_matches("authorization", token_header("token1"));
+                then.status(302)
+                    .header("location", format!("{}/reject", foreign.base_url()));
+            })
             .await;
         let foreign_rejection = foreign
-            .mock("GET", "/reject")
-            .match_header("authorization", mockito::Matcher::Missing)
-            .with_status(401)
-            .with_body("Expired token")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/reject")
+                    .header_missing("authorization");
+                then.status(401).body("Expired token");
+            })
             .await;
         let bounce_start = api
-            .mock("GET", "/bounce")
-            .match_header("authorization", token_header("token1"))
-            .with_status(302)
-            .with_header("location", &format!("{}/bounce", foreign.url()))
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/bounce")
+                    .header_matches("authorization", token_header("token1"));
+                then.status(302)
+                    .header("location", format!("{}/bounce", foreign.base_url()));
+            })
             .await;
         let bounce_back = foreign
-            .mock("GET", "/bounce")
-            .match_header("authorization", mockito::Matcher::Missing)
-            .with_status(302)
-            .with_header("location", &format!("{}/return", api.url()))
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/bounce")
+                    .header_missing("authorization");
+                then.status(302)
+                    .header("location", format!("{}/return", api.base_url()));
+            })
             .await;
-        let not_followed = api.mock("GET", "/return").expect(0).create_async().await;
-        let (client, session) = test_hardware_client(&api.url());
+        let not_followed = crate::test_support::mock_never(&api, GET, "/return").await;
+        let (client, session) = test_hardware_client(&api.base_url());
         let result: Result<serde_json::Value> = client.get("outward").await;
         assert!(matches!(result, Err(LpError::Api { status: 401, .. })));
         let result: Result<serde_json::Value> = client.get("bounce").await;
         assert!(matches!(result, Err(LpError::Api { status: 302, .. })));
-        for mock in [
-            outward,
-            foreign_rejection,
-            bounce_start,
-            bounce_back,
-            not_followed,
-        ] {
-            mock.assert_async().await;
+        for mock in [outward, foreign_rejection, bounce_start, bounce_back] {
+            mock.assert_calls_async(1).await;
         }
+        not_followed.assert_calls_async(0).await;
         let state = session.state.lock().await;
         assert_eq!(state.minted, 1);
         assert!(state.rejected.is_empty());
@@ -2950,36 +2972,37 @@ mod tests {
     #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn cleanup_failure_preserves_rejections_across_request_methods() {
-        let mut server = mockito::Server::new_async().await;
-        let (client, session) = test_hardware_client(&server.url());
+        let server = MockServer::start_async().await;
+        let (client, session) = test_hardware_client(&server.base_url());
         let client = client.with_max_retries(2).with_retry_delay_ms(0);
         session.fail_invalidation.store(true, Ordering::SeqCst);
         let params = HashMap::new();
         let dir = tempfile::tempdir().unwrap();
         for (index, (method, path)) in [
-            ("POST", "/post"),
-            ("PATCH", "/patch"),
-            ("DELETE", "/delete"),
-            ("POST", "/location"),
-            ("POST", "/multipart"),
-            ("POST", "/raw"),
-            ("GET", "/download"),
-            ("GET", "/progress"),
-            ("GET", "/redirect"),
+            (POST, "/post"),
+            (PATCH, "/patch"),
+            (DELETE, "/delete"),
+            (POST, "/location"),
+            (POST, "/multipart"),
+            (POST, "/raw"),
+            (GET, "/download"),
+            (GET, "/progress"),
+            (GET, "/redirect"),
         ]
-        .iter()
+        .into_iter()
         .enumerate()
         {
             let token = format!("token{}", index + 1);
             let rejected = server
-                .mock(method, *path)
-                .match_header("authorization", token_header(&token))
-                .with_status(401)
-                .with_body("Expired token")
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(method)
+                        .path(path)
+                        .header_matches("authorization", token_header(&token));
+                    then.status(401).body("Expired token");
+                })
                 .await;
-            let url = format!("{}{path}", server.url());
-            let result: Result<()> = match *path {
+            let url = format!("{}{path}", server.base_url());
+            let result: Result<()> = match path {
                 "/post" => client
                     .post_url::<serde_json::Value>(&url, &params)
                     .await
@@ -3020,7 +3043,7 @@ mod tests {
                     status: 401,
                     message,
                 }) => {
-                    if matches!(*path, "/download" | "/progress") {
+                    if matches!(path, "/download" | "/progress") {
                         assert!(message.contains("Expired token"), "{path}");
                     } else {
                         assert_eq!(message, "Expired token", "{path}");
@@ -3028,7 +3051,7 @@ mod tests {
                 }
                 other => panic!("unexpected result for {path}: {other:?}"),
             }
-            rejected.assert_async().await;
+            rejected.assert_calls_async(1).await;
         }
         let state = session.state.lock().await;
         assert_eq!(state.minted, 9);
@@ -3083,61 +3106,66 @@ mod tests {
 
     #[tokio::test]
     async fn get_public_text_url_never_sends_credentials_and_validates_redirects() {
-        let mut server = mockito::Server::new_async().await;
-        let mut untrusted = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
+        let untrusted = MockServer::start_async().await;
 
         let target_mock = server
-            .mock("GET", "/librarian/changelog")
-            .match_header("authorization", mockito::Matcher::Missing)
-            .with_status(200)
-            .with_body("unbound (1.0) noble; urgency=low\n\n  * Note.\n\n -- Dev <d@example>  Mon, 01 Jan 2024 00:00:00 +0000\n")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/librarian/changelog")
+                    .header_missing("authorization");
+                then.status(200).body(
+                    "unbound (1.0) noble; urgency=low\n\n  * Note.\n\n -- Dev <d@example>  Mon, 01 Jan 2024 00:00:00 +0000\n",
+                );
+            })
             .await;
         let redirect_mock = server
-            .mock("GET", "/pub/changelog")
-            .match_header("authorization", mockito::Matcher::Missing)
-            .with_status(302)
-            .with_header("location", &format!("{}/librarian/changelog", server.url()))
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/pub/changelog")
+                    .header_missing("authorization");
+                then.status(302).header(
+                    "location",
+                    format!("{}/librarian/changelog", server.base_url()),
+                );
+            })
             .await;
         let bad_redirect_mock = server
-            .mock("GET", "/pub/evil")
-            .with_status(302)
-            .with_header("location", &format!("{}/steal", untrusted.url()))
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/pub/evil");
+                then.status(302)
+                    .header("location", format!("{}/steal", untrusted.base_url()));
+            })
             .await;
-        let untrusted_mock = untrusted
-            .mock("GET", "/steal")
-            .expect(0)
-            .create_async()
-            .await;
+        let untrusted_mock = crate::test_support::mock_never_foreign(&untrusted).await;
         let binary_mock = server
-            .mock("GET", "/pub/latin1")
-            .with_status(200)
-            .with_body(vec![b'h', b'i', b' ', 0xff, b'\n'])
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/pub/latin1");
+                then.status(200).body(b"hi \xff\n");
+            })
             .await;
         let big_mock = server
-            .mock("GET", "/pub/big")
-            .with_status(200)
-            .with_body("0123456789abcdef")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/pub/big");
+                then.status(200).body("0123456789abcdef");
+            })
             .await;
         let missing_mock = server
-            .mock("GET", "/pub/missing")
-            .with_status(404)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/pub/missing");
+                then.status(404);
+            })
             .await;
 
-        let client = test_client_with_optional_auth(server.url(), "tok", "sec");
+        let client = test_client_with_optional_auth(server.base_url(), "tok", "sec");
 
         let text = client
-            .get_public_text_url(&format!("{}/pub/changelog", server.url()))
+            .get_public_text_url(&format!("{}/pub/changelog", server.base_url()))
             .await
             .unwrap();
         assert!(text.contains("unbound (1.0)"), "{text}");
-        redirect_mock.assert_async().await;
-        target_mock.assert_async().await;
+        redirect_mock.assert_calls_async(1).await;
+        target_mock.assert_calls_async(1).await;
 
         // Untrusted initial URL and untrusted redirect are rejected.
         assert!(
@@ -3148,50 +3176,62 @@ mod tests {
         );
         assert!(
             client
-                .get_public_text_url(&format!("{}/pub/evil", server.url()))
+                .get_public_text_url(&format!("{}/pub/evil", server.base_url()))
                 .await
                 .is_err()
         );
-        bad_redirect_mock.assert_async().await;
-        untrusted_mock.assert_async().await;
+        bad_redirect_mock.assert_calls_async(1).await;
+        untrusted_mock.assert_calls_async(0).await;
 
         // Lossy UTF-8 decoding succeeds.
         let lossy = client
-            .get_public_text_url(&format!("{}/pub/latin1", server.url()))
+            .get_public_text_url(&format!("{}/pub/latin1", server.base_url()))
             .await
             .unwrap();
         assert_eq!(lossy, "hi \u{FFFD}\n");
-        binary_mock.assert_async().await;
+        binary_mock.assert_calls_async(1).await;
 
         // Exceeding byte limit fails.
         assert!(
             client
-                .get_public_text_url_with_limit(&format!("{}/pub/big", server.url()), 8)
+                .get_public_text_url_with_limit(&format!("{}/pub/big", server.base_url()), 8)
                 .await
                 .is_err()
         );
-        big_mock.assert_async().await;
+        big_mock.assert_calls_async(1).await;
 
         // 404 maps to LpError::NotFound.
         let not_found = client
-            .get_public_text_url(&format!("{}/pub/missing", server.url()))
+            .get_public_text_url(&format!("{}/pub/missing", server.base_url()))
             .await
             .unwrap_err();
         assert!(matches!(not_found, LpError::NotFound(_)), "{not_found:?}");
-        missing_mock.assert_async().await;
+        missing_mock.assert_calls_async(1).await;
     }
 
     #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn classic_oauth_credentials_are_not_sent_to_cross_origin_urls() {
-        let api = mockito::Server::new_async().await;
-        let mut foreign = mockito::Server::new_async().await;
+        let api = MockServer::start_async().await;
+        let foreign = MockServer::start_async().await;
+        // Registered before `foreign_mock` so any leaked Authorization header
+        // fails loudly with 500 instead of an opaque 404.
+        let leaked_auth = foreign
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/secret-check")
+                    .header_exists("authorization");
+                then.status(500)
+                    .body("unexpected Authorization header sent to foreign origin");
+            })
+            .await;
         let foreign_mock = foreign
-            .mock("GET", "/secret-check")
-            .match_header("authorization", mockito::Matcher::Missing)
-            .with_status(200)
-            .with_body(r#"{"ok":true}"#)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/secret-check")
+                    .header_missing("authorization");
+                then.status(200).body(r#"{"ok":true}"#);
+            })
             .await;
 
         let client = LaunchpadClient::new(Some(Credentials::new(
@@ -3199,42 +3239,38 @@ mod tests {
             "classic-token",
             "classic-secret",
         )))
-        .with_base_url(api.url());
+        .with_base_url(api.base_url());
 
         let value: serde_json::Value = client
-            .get_url(&format!("{}/secret-check", foreign.url()))
+            .get_url(&format!("{}/secret-check", foreign.base_url()))
             .await
             .unwrap();
         assert_eq!(value["ok"], true);
-        foreign_mock.assert_async().await;
+        leaked_auth.assert_calls_async(0).await;
+        foreign_mock.assert_calls_async(1).await;
     }
 
     #[tokio::test]
     async fn collection_fetch_all_and_fetch_all_raw_reject_cross_origin_next_link() {
-        let mut api = mockito::Server::new_async().await;
-        let mut foreign = mockito::Server::new_async().await;
-        let foreign_mock = foreign
-            .mock("GET", mockito::Matcher::Any)
-            .expect(0)
-            .create_async()
-            .await;
+        let api = MockServer::start_async().await;
+        let foreign = MockServer::start_async().await;
+        let foreign_mock = crate::test_support::mock_never_foreign(&foreign).await;
 
         let body = serde_json::json!({
             "start": 0,
             "total_size": 2,
             "entries": [{"name": "item-1"}],
-            "next_collection_link": format!("{}/steal?oauth_token=leak", foreign.url()),
+            "next_collection_link": format!("{}/steal?oauth_token=leak", foreign.base_url()),
         })
         .to_string();
         let page1_mock = api
-            .mock("GET", "/items")
-            .with_status(200)
-            .with_body(body)
-            .expect(2)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/items");
+                then.status(200).body(&body);
+            })
             .await;
 
-        let client = test_client_with_optional_auth(api.url(), "tok", "supersecret");
+        let client = test_client_with_optional_auth(api.base_url(), "tok", "supersecret");
 
         let first_url = client.url("/items");
         let err = Collection::<serde_json::Value>::fetch_all(&client, &first_url)
@@ -3253,8 +3289,8 @@ mod tests {
         assert!(!raw_err.contains("oauth_token=leak"), "{raw_err}");
         assert!(!raw_err.contains("supersecret"), "{raw_err}");
 
-        page1_mock.assert_async().await;
-        foreign_mock.assert_async().await;
+        page1_mock.assert_calls_async(2).await;
+        foreign_mock.assert_calls_async(0).await;
     }
 
     #[tokio::test]
@@ -3311,51 +3347,51 @@ mod tests {
 
     #[tokio::test]
     async fn download_public_to_file_with_progress_enforces_trust_redaction_and_no_creds() {
-        let mut server = mockito::Server::new_async().await;
-        let mut untrusted = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
+        let untrusted = MockServer::start_async().await;
         let dir = tempfile::tempdir().unwrap();
 
         let target_mock = server
-            .mock("GET", "/librarian/buildlog.txt.gz")
-            .match_header("authorization", mockito::Matcher::Missing)
-            .with_status(200)
-            .with_body(b"gz-bytes")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/librarian/buildlog.txt.gz")
+                    .header_missing("authorization");
+                then.status(200).body(b"gz-bytes");
+            })
             .await;
         let redirect_mock = server
-            .mock("GET", "/pub/buildlog.txt.gz")
-            .match_header("authorization", mockito::Matcher::Missing)
-            .with_status(302)
-            .with_header(
-                "location",
-                &format!("{}/librarian/buildlog.txt.gz", server.url()),
-            )
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/pub/buildlog.txt.gz")
+                    .header_missing("authorization");
+                then.status(302).header(
+                    "location",
+                    format!("{}/librarian/buildlog.txt.gz", server.base_url()),
+                );
+            })
             .await;
         let bad_redirect_mock = server
-            .mock("GET", "/pub/evil.log")
-            .with_status(302)
-            .with_header("location", &format!("{}/steal.log", untrusted.url()))
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/pub/evil.log");
+                then.status(302)
+                    .header("location", format!("{}/steal.log", untrusted.base_url()));
+            })
             .await;
-        let untrusted_mock = untrusted
-            .mock("GET", "/steal.log")
-            .expect(0)
-            .create_async()
-            .await;
+        let untrusted_mock = crate::test_support::mock_never_foreign(&untrusted).await;
         let missing_mock = server
-            .mock("GET", "/pub/missing.log")
-            .with_status(404)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/pub/missing.log");
+                then.status(404);
+            })
             .await;
 
-        let client = test_client_with_optional_auth(server.url(), "toksecret", "secsecret");
+        let client = test_client_with_optional_auth(server.base_url(), "toksecret", "secsecret");
 
         let ok_dest = dir.path().join("ok.txt.gz");
         let mut progress_seen = Vec::new();
         let bytes = client
             .download_public_to_file_with_progress(
-                &format!("{}/pub/buildlog.txt.gz", server.url()),
+                &format!("{}/pub/buildlog.txt.gz", server.base_url()),
                 &ok_dest,
                 |downloaded, _total| progress_seen.push(downloaded),
             )
@@ -3382,7 +3418,7 @@ mod tests {
         assert!(
             client
                 .download_public_to_file_with_progress(
-                    &format!("{}/pub/evil.log", server.url()),
+                    &format!("{}/pub/evil.log", server.base_url()),
                     &dir.path().join("bad2.log"),
                     |_, _| {},
                 )
@@ -3392,7 +3428,7 @@ mod tests {
 
         let not_found = client
             .download_public_to_file_with_progress(
-                &format!("{}/pub/missing.log", server.url()),
+                &format!("{}/pub/missing.log", server.base_url()),
                 &dir.path().join("missing.log"),
                 |_, _| {},
             )
@@ -3400,33 +3436,32 @@ mod tests {
             .unwrap_err();
         assert!(matches!(not_found, LpError::NotFound(_)), "{not_found:?}");
 
-        redirect_mock.assert_async().await;
-        target_mock.assert_async().await;
-        bad_redirect_mock.assert_async().await;
-        untrusted_mock.assert_async().await;
-        missing_mock.assert_async().await;
+        redirect_mock.assert_calls_async(1).await;
+        target_mock.assert_calls_async(1).await;
+        bad_redirect_mock.assert_calls_async(1).await;
+        untrusted_mock.assert_calls_async(0).await;
+        missing_mock.assert_calls_async(1).await;
     }
 
     #[tokio::test]
     async fn download_public_to_file_refuses_overwrite_symlinks_and_cleans_up_partial_writes() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let dir = tempfile::tempdir().unwrap();
 
         let ok_mock = server
-            .mock("GET", "/pub/buildlog.txt.gz")
-            .with_status(200)
-            .with_body(b"fresh-log")
-            .expect(if cfg!(unix) { 3 } else { 1 })
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/pub/buildlog.txt.gz");
+                then.status(200).body(b"fresh-log");
+            })
             .await;
         let not_found_mock = server
-            .mock("GET", "/pub/missing.txt.gz")
-            .with_status(404)
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/pub/missing.txt.gz");
+                then.status(404);
+            })
             .await;
 
-        let client = LaunchpadClient::anonymous().with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.base_url());
 
         // Pre-existing file is not overwritten or removed on AlreadyExists or 404.
         let existing = dir.path().join("existing.txt.gz");
@@ -3434,7 +3469,7 @@ mod tests {
 
         let err_exists = client
             .download_public_to_file_with_progress(
-                &format!("{}/pub/buildlog.txt.gz", server.url()),
+                &format!("{}/pub/buildlog.txt.gz", server.base_url()),
                 &existing,
                 |_, _| {},
             )
@@ -3448,7 +3483,7 @@ mod tests {
 
         let err_404 = client
             .download_public_to_file_with_progress(
-                &format!("{}/pub/missing.txt.gz", server.url()),
+                &format!("{}/pub/missing.txt.gz", server.base_url()),
                 &existing,
                 |_, _| {},
             )
@@ -3466,7 +3501,7 @@ mod tests {
             std::os::unix::fs::symlink(&target, &symlink).unwrap();
             let err_link = client
                 .download_public_to_file_with_progress(
-                    &format!("{}/pub/buildlog.txt.gz", server.url()),
+                    &format!("{}/pub/buildlog.txt.gz", server.base_url()),
                     &symlink,
                     |_, _| {},
                 )
@@ -3482,7 +3517,7 @@ mod tests {
             std::os::unix::fs::symlink(dir.path().join("missing-target"), &dangling).unwrap();
             let err_dangling = client
                 .download_public_to_file_with_progress(
-                    &format!("{}/pub/buildlog.txt.gz", server.url()),
+                    &format!("{}/pub/buildlog.txt.gz", server.base_url()),
                     &dangling,
                     |_, _| {},
                 )
@@ -3533,8 +3568,10 @@ mod tests {
             "partial file must be removed after stream error"
         );
 
-        ok_mock.assert_async().await;
-        not_found_mock.assert_async().await;
+        ok_mock
+            .assert_calls_async(if cfg!(unix) { 3 } else { 1 })
+            .await;
+        not_found_mock.assert_calls_async(1).await;
     }
 
     #[test]
@@ -3769,29 +3806,31 @@ mod tests {
 
     #[tokio::test]
     async fn api_404_reports_web_ui_pages_and_keeps_generic_not_found() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let web_mock = server
-            .mock("GET", "/~desktop-snappers/+git")
-            .with_status(404)
-            .with_header("content-type", "text/plain;charset=utf-8")
-            .with_body(
-                "Object: <zope.browserpage.simpleviewclass.SimpleViewClass from \
-                 /srv/launchpad/payloads/abc/lib/lp/code/templates/gitlisting.pt \
-                 object at 0x1>, name: ''",
-            )
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/~desktop-snappers/+git");
+                then.status(404)
+                    .header("content-type", "text/plain;charset=utf-8")
+                    .body(
+                        "Object: <zope.browserpage.simpleviewclass.SimpleViewClass from \
+                         /srv/launchpad/payloads/abc/lib/lp/code/templates/gitlisting.pt \
+                         object at 0x1>, name: ''",
+                    );
+            })
             .await;
         let missing_mock = server
-            .mock("GET", "/bugs/999999999")
-            .with_status(404)
-            .with_header("content-type", "text/plain;charset=utf-8")
-            .with_body(
-                "Object: <lp.systemhomes.MaloneApplication object at 0x1>, \
-                 name: '999999999'",
-            )
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/bugs/999999999");
+                then.status(404)
+                    .header("content-type", "text/plain;charset=utf-8")
+                    .body(
+                        "Object: <lp.systemhomes.MaloneApplication object at 0x1>, \
+                         name: '999999999'",
+                    );
+            })
             .await;
-        let client = LaunchpadClient::anonymous().with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.base_url());
 
         let err = client
             .get::<serde_json::Value>("/~desktop-snappers/+git")
@@ -3814,26 +3853,25 @@ mod tests {
             "The requested resource does not exist on Launchpad."
         );
 
-        web_mock.assert_async().await;
-        missing_mock.assert_async().await;
+        web_mock.assert_calls_async(1).await;
+        missing_mock.assert_calls_async(1).await;
     }
 
     #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn all_api_response_handlers_classify_404_bodies() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let mock = server
-            .mock("GET", "/devel/~x/+karma")
-            .with_status(404)
-            .with_body(
-                "Object: <zope.browserpage.metaconfigure.PersonView object at 0x1>, name: ''",
-            )
-            .expect(2)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/devel/~x/+karma");
+                then.status(404).body(
+                    "Object: <zope.browserpage.metaconfigure.PersonView object at 0x1>, name: ''",
+                );
+            })
             .await;
-        let client = LaunchpadClient::new(None).with_base_url(server.url());
+        let client = LaunchpadClient::new(None).with_base_url(server.base_url());
         let http = reqwest::Client::new();
-        let url = format!("{}/devel/~x/+karma", server.url());
+        let url = format!("{}/devel/~x/+karma", server.base_url());
 
         let resp = http.get(&url).send().await.unwrap();
         let err = client.handle_response_ok(resp).await.unwrap_err();
@@ -3849,28 +3887,30 @@ mod tests {
             "{err:?}"
         );
 
-        mock.assert_async().await;
+        mock.assert_calls_async(2).await;
     }
 
     #[tokio::test]
     async fn not_found_body_read_is_capped() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let marker = "Object: <zope.browserpage.simpleviewclass.SimpleViewClass from \
                       /srv/launchpad/payloads/abc/lib/lp/code/templates/gitlisting.pt \
                       object at 0x1>, name: ''";
         let early_mock = server
-            .mock("GET", "/devel/early")
-            .with_status(404)
-            .with_body(format!("{marker}{}", "x".repeat(NOT_FOUND_BODY_LIMIT)))
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/devel/early");
+                then.status(404)
+                    .body(format!("{marker}{}", "x".repeat(NOT_FOUND_BODY_LIMIT)));
+            })
             .await;
         let late_mock = server
-            .mock("GET", "/devel/late")
-            .with_status(404)
-            .with_body(format!("{}{marker}", "x".repeat(NOT_FOUND_BODY_LIMIT)))
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/devel/late");
+                then.status(404)
+                    .body(format!("{}{marker}", "x".repeat(NOT_FOUND_BODY_LIMIT)));
+            })
             .await;
-        let client = LaunchpadClient::anonymous().with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.base_url());
 
         let err = client
             .get::<serde_json::Value>("/devel/early")
@@ -3890,8 +3930,8 @@ mod tests {
             "{err:?}"
         );
 
-        early_mock.assert_async().await;
-        late_mock.assert_async().await;
+        early_mock.assert_calls_async(1).await;
+        late_mock.assert_calls_async(1).await;
     }
 
     #[test]

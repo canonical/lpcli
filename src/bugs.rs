@@ -3596,6 +3596,7 @@ pub fn parse_target_link(url: &str) -> (String, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use httpmock::{Method::GET, MockServer};
 
     #[test]
     fn bug_task_status_display() {
@@ -3876,21 +3877,18 @@ mod tests {
 
     #[tokio::test]
     async fn search_bugs_maps_unknown_assignee_400_to_not_found() {
-        let mut server = mockito::Server::new_async().await;
-        let client = LaunchpadClient::anonymous().with_base_url(server.url());
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
+        let client = LaunchpadClient::anonymous().with_base_url(base.clone());
         let missing = server
-            .mock("GET", "/ubuntu")
-            .match_query(mockito::Matcher::UrlEncoded(
-                "ws.op".into(),
-                "searchTasks".into(),
-            ))
-            .with_status(400)
-            .with_body(format!(
-                "assignee: No such object \"{}/~no-such-user\".",
-                server.url()
-            ))
-            .expect(2)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/ubuntu")
+                    .query_param("ws.op", "searchTasks");
+                then.status(400).body(format!(
+                    "assignee: No such object \"{base}/~no-such-user\"."
+                ));
+            })
             .await;
 
         let params = BugSearchParams {
@@ -3906,17 +3904,16 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err_raw, LpError::LocalNotFound(_)), "{err_raw:?}");
         assert_eq!(err_raw.exit_code(), 4);
-        missing.assert_async().await;
+        missing.assert_calls_async(2).await;
+        missing.delete_async().await;
 
         let other_400 = server
-            .mock("GET", "/ubuntu")
-            .match_query(mockito::Matcher::UrlEncoded(
-                "ws.op".into(),
-                "searchTasks".into(),
-            ))
-            .with_status(400)
-            .with_body("status: Invalid value")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/ubuntu")
+                    .query_param("ws.op", "searchTasks");
+                then.status(400).body("status: Invalid value");
+            })
             .await;
         let err = search_bugs(&client, "ubuntu", &BugSearchParams::default())
             .await

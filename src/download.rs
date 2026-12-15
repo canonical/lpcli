@@ -688,6 +688,7 @@ fn extract_filename(url: &str) -> Result<String> {
 mod tests {
     use super::*;
     use crate::client::test_client_with_optional_auth;
+    use httpmock::{Method::GET, MockServer};
 
     #[test]
     fn milestone_progress_reports_once_per_crossing_and_reports_final_bytes() {
@@ -947,21 +948,21 @@ mod tests {
 
     #[tokio::test]
     async fn download_named_public_files_and_single_public_file_enforce_safety() {
-        let mut server = mockito::Server::new_async().await;
-        let base = server.url();
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
         let ok_mock = server
-            .mock("GET", "/+files/log.txt.gz")
-            .match_header("authorization", mockito::Matcher::Missing)
-            .with_status(200)
-            .with_body(b"log-data")
-            .expect(2)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+files/log.txt.gz")
+                    .header_missing("authorization");
+                then.status(200).body(b"log-data");
+            })
             .await;
         let err_mock = server
-            .mock("GET", "/+files/broken.txt.gz")
-            .with_status(500)
-            .with_body("boom")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/+files/broken.txt.gz");
+                then.status(500).body("boom");
+            })
             .await;
 
         let dir = tempfile::tempdir().unwrap();
@@ -1034,19 +1035,19 @@ mod tests {
         );
         assert!(!dir.path().join("never-backup").exists());
 
-        ok_mock.assert_async().await;
+        ok_mock.assert_calls_async(2).await;
         err_mock.assert_async().await;
     }
 
     #[tokio::test]
     async fn download_public_file_preserves_existing_file_and_redacts_urls() {
-        let mut server = mockito::Server::new_async().await;
-        let base = server.url();
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
         let missing_mock = server
-            .mock("GET", "/+files/missing.log")
-            .with_status(404)
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/+files/missing.log");
+                then.status(404);
+            })
             .await;
 
         let dir = tempfile::tempdir().unwrap();
