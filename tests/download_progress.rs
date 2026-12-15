@@ -1,22 +1,41 @@
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
+use httpmock::{Method::GET, MockServer};
 use lpcli::{client::LaunchpadClient, download::MilestoneProgress};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+
+/// Drain HTTP request headers until `\r\n\r\n` (or EOF) so writing a reply
+/// and closing the socket never triggers a TCP RST on unread request bytes.
+async fn read_http_request_headers(stream: &mut TcpStream) {
+    let mut buf = [0u8; 4096];
+    let mut read = 0;
+    while read < buf.len() {
+        let n = stream.read(&mut buf[read..]).await.unwrap();
+        if n == 0 {
+            break;
+        }
+        read += n;
+        if buf[..read].windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+    }
+}
 
 #[tokio::test]
 async fn milestone_progress_works_with_the_authenticated_download_method_in_a_task() {
-    let mut server = mockito::Server::new_async().await;
+    let server = MockServer::start_async().await;
     let response = server
-        .mock("GET", "/file")
-        .with_body(b"contents")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/file");
+            then.status(200).body(b"contents");
+        })
         .await;
     let dir = tempfile::tempdir().unwrap();
     let dest = dir.path().join("file");
-    let url = format!("{}/file", server.url());
-    let client = LaunchpadClient::anonymous().with_base_url(server.url());
+    let url = format!("{}/file", server.base_url());
+    let client = LaunchpadClient::anonymous().with_base_url(server.base_url());
 
     let reports = tokio::spawn(async move {
         let mut reports = Vec::new();
@@ -40,24 +59,44 @@ async fn milestone_progress_works_with_the_authenticated_download_method_in_a_ta
 
 #[tokio::test]
 async fn milestone_progress_reports_chunked_and_empty_public_downloads() {
-    let mut server = mockito::Server::new_async().await;
-    let chunked = server
-        .mock("GET", "/chunked")
-        .with_chunked_body(|writer| writer.write_all(b"contents"))
-        .create_async()
-        .await;
+    // Serve a raw `Transfer-Encoding: chunked` response without Content-Length
+    // via TcpListener so the test exercises unknown-total streaming directly.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let chunked_addr = listener.local_addr().unwrap();
+    let chunked_task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        read_http_request_headers(&mut stream).await;
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\n\
+                  Transfer-Encoding: chunked\r\n\
+                  Connection: close\r\n\r\n\
+                  8\r\ncontents\r\n0\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+        stream.shutdown().await.unwrap();
+    });
+
+    let server = MockServer::start_async().await;
     let empty = server
-        .mock("GET", "/empty")
-        .with_body(b"")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/empty");
+            then.status(200).body(b"");
+        })
         .await;
-    let client = LaunchpadClient::anonymous().with_base_url(server.url());
     let dir = tempfile::tempdir().unwrap();
 
-    for (name, expected) in [
-        ("chunked", b"contents".as_slice()),
-        ("empty", b"".as_slice()),
+    for (name, base_url, expected) in [
+        (
+            "chunked",
+            format!("http://{chunked_addr}"),
+            b"contents".as_slice(),
+        ),
+        ("empty", server.base_url(), b"".as_slice()),
     ] {
+        let client = LaunchpadClient::anonymous().with_base_url(&base_url);
         let dest = dir.path().join(name);
         let mut reports = Vec::new();
         let mut progress = MilestoneProgress::new(NonZeroU64::MAX, |bytes, total| {
@@ -65,7 +104,7 @@ async fn milestone_progress_reports_chunked_and_empty_public_downloads() {
         });
         let bytes = client
             .download_public_to_file_with_progress(
-                &format!("{}/{name}", server.url()),
+                &format!("{base_url}/{name}"),
                 &dest,
                 progress.callback(),
             )
@@ -77,24 +116,26 @@ async fn milestone_progress_reports_chunked_and_empty_public_downloads() {
         assert_eq!(std::fs::read(dest).unwrap(), expected);
     }
 
-    chunked.assert_async().await;
+    chunked_task.await.unwrap();
     empty.assert_async().await;
 }
 
 #[tokio::test]
 async fn milestone_progress_emits_intermediate_milestones_and_final_remainder_during_streaming() {
-    let mut server = mockito::Server::new_async().await;
+    let server = MockServer::start_async().await;
     let remainder = server
-        .mock("GET", "/ten-bytes")
-        .with_body(b"0123456789")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/ten-bytes");
+            then.status(200).body(b"0123456789");
+        })
         .await;
     let exact = server
-        .mock("GET", "/eight-bytes")
-        .with_body(b"01234567")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/eight-bytes");
+            then.status(200).body(b"01234567");
+        })
         .await;
-    let client = LaunchpadClient::anonymous().with_base_url(server.url());
+    let client = LaunchpadClient::anonymous().with_base_url(server.base_url());
     let dir = tempfile::tempdir().unwrap();
 
     // 10 bytes with a 4-byte interval: streaming crosses at least one milestone
@@ -108,7 +149,7 @@ async fn milestone_progress_emits_intermediate_milestones_and_final_remainder_du
     });
     let bytes = client
         .download_public_to_file_with_progress(
-            &format!("{}/ten-bytes", server.url()),
+            &format!("{}/ten-bytes", server.base_url()),
             &dest,
             progress.callback(),
         )
@@ -135,7 +176,7 @@ async fn milestone_progress_emits_intermediate_milestones_and_final_remainder_du
     });
     let bytes = client
         .download_public_to_file_with_progress(
-            &format!("{}/eight-bytes", server.url()),
+            &format!("{}/eight-bytes", server.base_url()),
             &dest,
             progress.callback(),
         )
@@ -172,9 +213,9 @@ async fn milestone_progress_retry_after_truncated_download_resets_stale_state() 
         ];
         for response in responses {
             let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 1024];
-            let _ = stream.read(&mut buf).await;
+            read_http_request_headers(&mut stream).await;
             stream.write_all(response).await.unwrap();
+            stream.flush().await.unwrap();
             stream.shutdown().await.unwrap();
         }
     });

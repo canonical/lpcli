@@ -14,9 +14,9 @@ use std::time::Duration;
 use httpmock::{Method::GET, MockServer};
 use serde_json::{Value, json};
 use support::{
-    Fixture, assert_none, fetch_json, fixture_path, mock_never, rebase_json, record,
-    record_once_checked, recorder_client, records_fixtures, register_declared_source,
-    resolve_fixture_path, resolve_live_url,
+    Fixture, assert_none, fetch_json, fixture_path, mock_created, mock_get_json, mock_json,
+    mock_never, mock_never_any, rebase_json, record, record_once_checked, recorder_client,
+    records_fixtures, register_declared_source, resolve_fixture_path, resolve_live_url,
 };
 
 #[test]
@@ -354,6 +354,81 @@ async fn mock_never_fails_loudly_with_500_when_unexpectedly_hit() {
 
     forbidden.assert_calls_async(1).await;
     assert_none(&[untouched]).await;
+}
+
+#[tokio::test]
+async fn mock_never_any_intercepts_every_http_method_with_500() {
+    let server = MockServer::start_async().await;
+    let catch_all = mock_never_any(&server).await;
+    let client = reqwest::Client::new();
+
+    for (method, path) in [
+        (reqwest::Method::GET, "/a"),
+        (reqwest::Method::POST, "/b"),
+        (reqwest::Method::PATCH, "/c"),
+        (reqwest::Method::DELETE, "/d"),
+    ] {
+        let resp = client
+            .request(method, format!("{}{path}", server.base_url()))
+            .send()
+            .await
+            .expect("request completes");
+        assert_eq!(resp.status().as_u16(), 500);
+        assert_eq!(
+            resp.text().await.unwrap(),
+            "unexpected request to mock_never_any"
+        );
+    }
+
+    catch_all.assert_calls_async(4).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "contains '?'")]
+async fn mock_json_rejects_embedded_query_string_in_path() {
+    let server = MockServer::start_async().await;
+    let _ = mock_json(&server, GET, "/bugs?ws.op=searchTasks", &json!({})).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "contains '?'")]
+async fn mock_get_json_rejects_embedded_query_string_in_path() {
+    let server = MockServer::start_async().await;
+    let _ = mock_get_json(&server, "/bugs?ws.op=searchTasks", &json!({})).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "contains '?'")]
+async fn mock_created_rejects_embedded_query_string_in_path() {
+    let server = MockServer::start_async().await;
+    let _ = mock_created(&server, "/bugs?ws.op=createBug", "http://example/bugs/1").await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "contains '?'")]
+async fn mock_never_rejects_embedded_query_string_in_path() {
+    let server = MockServer::start_async().await;
+    let _ = mock_never(&server, GET, "/bugs?ws.op=searchTasks").await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "contains '?'")]
+async fn fixture_serve_rejects_embedded_query_string_in_path() {
+    let server = MockServer::start_async().await;
+    let fixture = Fixture::from_raw(std::path::Path::new("inline.json"), "{}".to_owned()).unwrap();
+    let _ = fixture
+        .serve(&server, "/bugs?ws.op=searchTasks", |when| when)
+        .await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "contains '?'")]
+async fn fixture_serve_rebased_rejects_embedded_query_string_in_path() {
+    let server = MockServer::start_async().await;
+    let fixture = Fixture::from_raw(std::path::Path::new("inline.json"), "{}".to_owned()).unwrap();
+    let _ = fixture
+        .serve_rebased(&server, "/bugs?ws.op=searchTasks", |when| when)
+        .await;
 }
 
 #[tokio::test]

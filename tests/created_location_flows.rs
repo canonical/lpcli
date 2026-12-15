@@ -1,25 +1,27 @@
+mod support;
+
+use httpmock::{
+    Method::{GET, POST},
+    MockServer,
+};
 use lpcli::{bugs, client::LaunchpadClient, error::LpError, snaps, webhooks};
-use mockito::Server;
+use support::mock_created;
 
 #[tokio::test]
 async fn create_bug_follows_location_and_returns_created_bug() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
-    let bug_location = format!("{}/bugs/123", server.url());
+    let bug_location = format!("{}/bugs/123", server.base_url());
 
-    let create_bug_mock = server
-        .mock("POST", "/bugs")
-        .with_status(201)
-        .with_header("location", &bug_location)
-        .create_async()
-        .await;
+    let create_bug_mock = mock_created(&server, "/bugs", &bug_location).await;
 
     let fetch_bug_mock = server
-        .mock("GET", "/bugs/123")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(
-            r#"{
+        .mock_async(|when, then| {
+            when.method(GET).path("/bugs/123");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    r#"{
                 "id": 123,
                 "title": "Kernel panic on boot",
                 "description": "Booting on amd64 crashes during init.",
@@ -31,11 +33,11 @@ async fn create_bug_follows_location_and_returns_created_bug() {
                 "owner_link": null,
                 "users_affected_count": 2
             }"#,
-        )
-        .create_async()
+                );
+        })
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::new(None).with_base_url(server.base_url());
     let bug = bugs::create_bug(
         &client,
         "launchpad",
@@ -55,23 +57,20 @@ async fn create_bug_follows_location_and_returns_created_bug() {
 
 #[tokio::test]
 async fn request_snap_builds_follows_location_and_returns_build_request() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
-    let request_location = format!("{}/~jdoe/+snap/my-snap/+build-request/1", server.url());
+    let request_location = format!("{}/~jdoe/+snap/my-snap/+build-request/1", server.base_url());
 
-    let request_build_mock = server
-        .mock("POST", "/~jdoe/+snap/my-snap")
-        .with_status(201)
-        .with_header("location", &request_location)
-        .create_async()
-        .await;
+    let request_build_mock = mock_created(&server, "/~jdoe/+snap/my-snap", &request_location).await;
 
     let fetch_request_mock = server
-        .mock("GET", "/~jdoe/+snap/my-snap/+build-request/1")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(
-            r#"{
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path("/~jdoe/+snap/my-snap/+build-request/1");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    r#"{
                 "status": "Pending",
                 "error_message": null,
                 "date_requested": null,
@@ -79,11 +78,11 @@ async fn request_snap_builds_follows_location_and_returns_build_request() {
                 "self_link": "https://api.launchpad.net/devel/~jdoe/+snap/my-snap/+build-request/1",
                 "web_link": null
             }"#,
-        )
-        .create_async()
+                );
+        })
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::new(None).with_base_url(server.base_url());
     let req = snaps::request_snap_builds(
         &client,
         &snaps::SnapRef {
@@ -106,10 +105,10 @@ async fn request_snap_builds_follows_location_and_returns_build_request() {
 
 #[tokio::test]
 async fn webhook_create_and_ping_follow_location() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
-    let webhook_location = format!("{}/launchpad/+webhook/1", server.url());
-    let delivery_location = format!("{}/launchpad/+webhook/1/+delivery/1", server.url());
+    let webhook_location = format!("{}/launchpad/+webhook/1", server.base_url());
+    let delivery_location = format!("{}/launchpad/+webhook/1/+delivery/1", server.base_url());
     let webhook_body = format!(
         r#"{{
                 "delivery_url": "https://example.com/hook",
@@ -135,37 +134,30 @@ async fn webhook_create_and_ping_follow_location() {
             }}"#
     );
 
-    let create_webhook_mock = server
-        .mock("POST", "/launchpad")
-        .with_status(201)
-        .with_header("location", &webhook_location)
-        .create_async()
-        .await;
+    let create_webhook_mock = mock_created(&server, "/launchpad", &webhook_location).await;
 
     let fetch_webhook_mock = server
-        .mock("GET", "/launchpad/+webhook/1")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(webhook_body)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/launchpad/+webhook/1");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(webhook_body);
+        })
         .await;
 
-    let ping_webhook_mock = server
-        .mock("POST", "/launchpad/+webhook/1")
-        .with_status(201)
-        .with_header("location", &delivery_location)
-        .create_async()
-        .await;
+    let ping_webhook_mock =
+        mock_created(&server, "/launchpad/+webhook/1", &delivery_location).await;
 
     let fetch_delivery_mock = server
-        .mock("GET", "/launchpad/+webhook/1/+delivery/1")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(delivery_body)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/launchpad/+webhook/1/+delivery/1");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(delivery_body);
+        })
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::new(None).with_base_url(server.base_url());
 
     let webhook = webhooks::create_webhook(
         &client,
@@ -199,15 +191,16 @@ async fn webhook_create_and_ping_follow_location() {
 
 #[tokio::test]
 async fn created_location_requires_location_header() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let post_mock = server
-        .mock("POST", "/bugs")
-        .with_status(201)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(POST).path("/bugs");
+            then.status(201);
+        })
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::new(None).with_base_url(server.base_url());
 
     let params = std::collections::HashMap::from([
         ("ws.op", "createBug"),
@@ -233,18 +226,13 @@ async fn created_location_requires_location_header() {
 
 #[tokio::test]
 async fn add_bug_attachment_with_url_follows_location() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
-    let attachment_location = format!("{}/bugs/123/comments/1", server.url());
+    let attachment_location = format!("{}/bugs/123/comments/1", server.base_url());
 
-    let add_attachment_mock = server
-        .mock("POST", "/bugs/123")
-        .with_status(201)
-        .with_header("location", &attachment_location)
-        .create_async()
-        .await;
+    let add_attachment_mock = mock_created(&server, "/bugs/123", &attachment_location).await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::new(None).with_base_url(server.base_url());
     let params = bugs::AddAttachmentParams {
         comment: "",
         file_path: None,
@@ -264,21 +252,16 @@ async fn add_bug_attachment_with_url_follows_location() {
 
 #[tokio::test]
 async fn add_bug_attachment_with_file_follows_location() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
-    let attachment_location = format!("{}/bugs/123/comments/1", server.url());
+    let attachment_location = format!("{}/bugs/123/comments/1", server.base_url());
 
-    let add_attachment_mock = server
-        .mock("POST", "/bugs/123")
-        .with_status(201)
-        .with_header("location", &attachment_location)
-        .create_async()
-        .await;
+    let add_attachment_mock = mock_created(&server, "/bugs/123", &attachment_location).await;
 
     let temp_path = std::env::temp_dir().join(format!("test_patch_{}.patch", std::process::id()));
     std::fs::write(&temp_path, b"patch content").unwrap();
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::new(None).with_base_url(server.base_url());
     let params = bugs::AddAttachmentParams {
         comment: "",
         file_path: Some(&temp_path),

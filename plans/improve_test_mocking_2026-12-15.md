@@ -1,7 +1,7 @@
 # Plan: Complete `httpmock` Migration and Recorded-Fixture Replay
 
 - **Date:** 2026-12-15
-- **Status:** In progress — Phase 1 complete (2026-12-15); Phases 2–5 pending.
+- **Status:** In progress — Phases 1–2 complete (2026-12-15); Phases 3–5 pending.
 - **Issue:** [#77 — Improve test mocking frameworks](https://github.com/canonical/lpcli/issues/77)
 - **Prior work:** PR [#88](https://github.com/canonical/lpcli/pull/88) (merged 2026-11-26) added `httpmock 0.9.0` (`default-features = false`), created `tests/support/mod.rs`, recorded 3 fixtures under `tests/fixtures/raw_read_domains/`, and migrated `tests/raw_read_domains.rs`.
 - **Baseline:** lpcli 0.6.1
@@ -107,6 +107,8 @@ Verified against `httpmock 0.9.0` (`default-features = false`):
 | `.with_body_from_request(f)` | `then.respond_with(move \|req: &HttpMockRequest\| HttpMockResponse::builder()...)` | Used in `src/hardware_tokens.rs` |
 | `.with_chunked_body(...)` | Raw `tokio::net::TcpListener` sending `Transfer-Encoding: chunked` | Used once in `tests/download_progress.rs` |
 | Sequential mocks on same route (implicit in `mockito` via default `.expect(1)`) | Add `.up_to_n_times(n)` on `then`, OR call `mock.delete_async().await` before registering the next mock | **Critical:** `httpmock` mocks stay active forever unless bounded by `up_to_n_times(n)` or deleted |
+| Overlapping mock precedence (`mockito` prefers unexhausted mocks, else newest) | Register specific mocks **before** broader fallbacks, and register intentional catch-all `"never"` guards **before** mocks they must intercept | **Critical:** `httpmock` always selects the earliest-registered non-exhausted matching mock |
+| Unmatched request status (`mockito` returns HTTP 501) | **Every test expecting `LpError::NotFound` must assert its mock's call count** | **Critical:** `httpmock` returns HTTP 404 for unmatched requests, which `lpcli` maps to `LpError::NotFound` — an unmatched mock could otherwise pass falsely |
 | `.expect(n)` + `.assert_async().await` | `mock.assert_calls_async(n).await` | Works for `n = 0` as well (`expect(0)` -> `assert_calls_async(0)`) |
 | `.expect_at_least(n)` | `assert!(mock.calls_async().await >= n)` | Wrap in small helper where repeated |
 | `.expect_at_most(n)` | `assert!(mock.calls_async().await <= n)` | Wrap in small helper where repeated |
@@ -153,7 +155,7 @@ Each phase is sized for an independent, bisectable PR that passes the full CI ma
 3. Update `tests/raw_read_domains.rs` if any shared helpers reduce duplication without altering behavior.
 4. Verify `--all-features` and `--no-default-features` test suites pass cleanly.
 
-### Phase 2: Migrate Remaining Integration Tests (`tests/`) & Expand Recorded Fixtures
+### Phase 2: Migrate Remaining Integration Tests (`tests/`) & Expand Recorded Fixtures *(Complete — 2026-12-15)*
 1. **2a — Raw read/bug/mutation suites:**
    - Migrate `tests/raw_bug_library.rs` (48 mocks) to `httpmock`; record `tests/fixtures/raw_bug_library/` fixtures for real-shape public bug reads; keep mutations and `LpError::Partial` inline.
    - Migrate `tests/raw_mutation_domains.rs` (39 mocks) to `httpmock` (recording a public Git repository fixture for the raw read-fidelity test if stable; keeping mutations and `Partial` inline).
@@ -197,8 +199,9 @@ Each phase is sized for an independent, bisectable PR that passes the full CI ma
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| **Unbounded `httpmock` mocks shadowing sequential mocks** | Unlike `mockito` (whose default `.expect(1)` auto-exhausts), an `httpmock` mock without `.up_to_n_times(n)` keeps matching forever, causing retry or readback tests to hang or fail. | Explicitly audit every test registering >= 2 mocks for the same `(method, path)` and add `.up_to_n_times(n)` or `.delete_async().await`. |
-| **Embedded `?query` strings in `when.path(...)`** | `httpmock`'s `path()` matches path only; passing `/bugs/bugtrackers?ws.op=...` silently never matches and returns 404. | Explicitly split all 8 occurrences in `tests/bug_watch_remote.rs` (and verify with `git grep` that no `.path("...?")` exists). |
+| **Unbounded `httpmock` mocks shadowing sequential mocks** | Unlike `mockito` (whose default `.expect(1)` auto-exhausts), an `httpmock` mock without `.up_to_n_times(n)` keeps matching forever, and `httpmock` always picks the earliest-registered matching mock. | Explicitly audit every test registering >= 2 mocks for the same `(method, path)`, add `.up_to_n_times(n)` or `.delete_async().await`, and order specific/guard mocks before broader ones. |
+| **Unmatched requests returning 404 instead of 501** | `httpmock` returns HTTP 404 for unmatched requests (unlike `mockito`'s 501), which `lpcli` maps to `LpError::NotFound`, so a broken mock in a not-found test could pass by accident. | Require every test expecting `LpError::NotFound` to assert its mock's call count (`assert_async()` / `assert_calls_async(n)`). |
+| **Embedded `?query` strings in `when.path(...)`** | `httpmock`'s `path()` matches path only; passing `/bugs/bugtrackers?ws.op=...` silently never matches and returns 404. | Enforce `assert!(!path.contains('?'))` inside all shared `tests/support/mod.rs` helpers (and `mock_json_get` in `tests/bug_watch_remote.rs`) and verify with `git grep` that no `.path("...?")` exists. |
 | **Snapshot drift during CLI migration** | Accidental changes to mocked JSON payloads or URL redaction could alter `insta` snapshots. | Run all Phase 4 tests with `INSTA_UPDATE=no` and keep mocked JSON payloads identical to existing tests. |
 | **Dead-code warnings in `tests/support/mod.rs`** | Cargo compiles `mod support;` separately for each integration test binary, flagging unused methods under `-D warnings`. | Annotate shared helper items in `tests/support/mod.rs` with `#[allow(dead_code)]` and verify `cargo clippy --all-targets -- -D warnings` in both feature modes. |
 | **Parallel test races when `LPCLI_RECORD_FIXTURES=1`** | Concurrent tests writing the same fixture file could corrupt JSON. | Deduplicate per path in-process and use temp-file + atomic rename (D4). |
@@ -229,8 +232,8 @@ cargo test --locked --no-default-features --doc
 cargo audit
 git grep -n mockito -- Cargo.toml Cargo.lock src/ tests/
 
-# Offline replay check (no network access required during normal test runs)
-unshare -rn cargo test --locked --test raw_read_domains --test raw_bug_library --test bug_watch_remote
+# Offline replay check (no external network access; bring loopback up inside the namespace)
+unshare -rn sh -c 'ip link set lo up && cargo test --locked --test raw_read_domains --test raw_bug_library --test bug_watch_remote --test raw_mutation_domains'
 
 # Optional live fixture refresh verification (review diff before committing)
 LPCLI_RECORD_FIXTURES=1 cargo test --test raw_read_domains --test raw_bug_library --test bug_watch_remote

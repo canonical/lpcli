@@ -6,28 +6,14 @@
 
 mod support;
 
-use std::collections::BTreeSet;
-
 use httpmock::{Method::GET, MockServer};
 use lpcli::client::{Collection, LaunchpadClient};
 use lpcli::{cves, packages, people, projects, questions, specifications, translations, webhooks};
-use serde::Serialize;
 use serde_json::{Value, json};
-use support::{Fixture, mock_any_get_json, mock_get_json};
+use support::{Fixture, assert_all, mock_any_get_json, mock_get_json, unmodelled_fields};
 
 fn client(server: &MockServer) -> LaunchpadClient {
     LaunchpadClient::anonymous().with_base_url(server.base_url())
-}
-
-/// Top-level members of `raw` that the typed value does not model.
-fn unmodelled_fields(raw: &Value, typed: &impl Serialize) -> BTreeSet<String> {
-    let typed = serde_json::to_value(typed).expect("typed value serializes");
-    raw.as_object()
-        .expect("entry is a JSON object")
-        .keys()
-        .filter(|key| typed.get(key.as_str()).is_none())
-        .cloned()
-        .collect()
 }
 
 #[tokio::test]
@@ -75,6 +61,61 @@ async fn typed_wrappers_still_decode_the_same_entries() {
         "the raw entry keeps fields the typed Project drops"
     );
     mock.assert_calls_async(2).await;
+}
+
+#[tokio::test]
+async fn recorded_multipage_collection_follows_rebased_next_link() {
+    let server = MockServer::start_async().await;
+    let page1 = Fixture::load_or_record(
+        "raw_read_domains/launchpad_series_page1",
+        "/launchpad/series?ws.size=5",
+    )
+    .await;
+    let next_link = page1.json()["next_collection_link"]
+        .as_str()
+        .expect("page 1 fixture must include next_collection_link")
+        .to_owned();
+    let page2 =
+        Fixture::load_or_record_url("raw_read_domains/launchpad_series_page2", &next_link).await;
+
+    let base = server.base_url();
+    let expected_page1 = page1.json_rebased(&base);
+    let expected_page2 = page2.json_rebased(&base);
+    assert!(
+        expected_page2.get("next_collection_link").is_none(),
+        "page 2 fixture should terminate the collection"
+    );
+
+    let mock1 = page1
+        .serve_rebased(&server, "/launchpad/series", |when| {
+            when.query_param_count(".*", ".*", 0)
+        })
+        .await;
+    let mock2 = page2
+        .serve_rebased(&server, "/launchpad/series", |when| {
+            when.query_param("ws.start", "5")
+        })
+        .await;
+
+    let raw = projects::list_project_series_raw(&client(&server), "launchpad")
+        .await
+        .unwrap();
+
+    let mut expected_entries = expected_page1["entries"].as_array().unwrap().clone();
+    expected_entries.extend(
+        expected_page2["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .cloned(),
+    );
+    assert!(expected_entries.len() > 5);
+    assert_eq!(raw.raw["entries"], Value::Array(expected_entries.clone()));
+    assert_eq!(raw.raw["total_size"], expected_page1["total_size"]);
+    assert_eq!(raw.raw["start"], expected_page1["start"]);
+    assert!(raw.raw.get("next_collection_link").is_none());
+    assert_eq!(raw.value.len(), expected_entries.len());
+    assert_all(&[mock1, mock2]).await;
 }
 
 #[tokio::test]

@@ -18,7 +18,7 @@
 //! output with the fixture rather than with hard-coded values, but they assert
 //! properties a fixture must keep, such as containing a `next_collection_link`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
@@ -29,6 +29,7 @@ use httpmock::{
     Method::{self, GET, POST},
     Mock, MockServer, When,
 };
+use serde::Serialize;
 use serde_json::Value;
 use tempfile::NamedTempFile;
 use url::Url;
@@ -199,6 +200,30 @@ fn rebase_string(text: String, base: &str) -> String {
     }
 }
 
+/// Top-level members of `raw` that the typed value does not model.
+#[allow(dead_code)]
+pub fn unmodelled_fields(raw: &Value, typed: &impl Serialize) -> BTreeSet<String> {
+    let typed = serde_json::to_value(typed).expect("typed value serializes");
+    raw.as_object()
+        .expect("entry is a JSON object")
+        .keys()
+        .filter(|key| typed.get(key.as_str()).is_none())
+        .cloned()
+        .collect()
+}
+
+/// Fail loudly if a mock path embeds a `?query` string.
+///
+/// `httpmock`'s `When::path` matches only the URL path, so passing `?query`
+/// silently never matches and turns into an `httpmock` 404.
+#[allow(dead_code)]
+fn assert_path_without_query(path: &str) {
+    assert!(
+        !path.contains('?'),
+        "mock path {path:?} contains '?'; split query parameters with .query_param(...)"
+    );
+}
+
 /// Serve `body` for `method path` with HTTP 200 and `application/json`.
 #[allow(dead_code)]
 pub async fn mock_json<'a>(
@@ -207,6 +232,7 @@ pub async fn mock_json<'a>(
     path: &str,
     body: &Value,
 ) -> Mock<'a> {
+    assert_path_without_query(path);
     server
         .mock_async(|when, then| {
             when.method(method).path(path);
@@ -239,6 +265,7 @@ pub async fn mock_any_get_json<'a>(server: &'a MockServer, body: &Value) -> Mock
 /// Serve HTTP 201 Created with a `Location` header for `POST path`.
 #[allow(dead_code)]
 pub async fn mock_created<'a>(server: &'a MockServer, path: &str, location: &str) -> Mock<'a> {
+    assert_path_without_query(path);
     server
         .mock_async(|when, then| {
             when.method(POST).path(path);
@@ -255,12 +282,28 @@ pub async fn mock_created<'a>(server: &'a MockServer, path: &str, location: &str
 /// for 1 call.
 #[allow(dead_code)]
 pub async fn mock_never<'a>(server: &'a MockServer, method: Method, path: &str) -> Mock<'a> {
+    assert_path_without_query(path);
     server
         .mock_async(|when, then| {
             when.method(method).path(path);
             then.status(500)
                 .header("content-type", "text/plain")
                 .body("unexpected request to mock_never");
+        })
+        .await
+}
+
+/// Register a catch-all mock matching any HTTP method, path, and query on
+/// `server` intended to receive zero calls (e.g., a foreign-origin server in
+/// credential-leak tests).
+#[allow(dead_code)]
+pub async fn mock_never_any<'a>(server: &'a MockServer) -> Mock<'a> {
+    server
+        .mock_async(|when, then| {
+            when.any_request();
+            then.status(500)
+                .header("content-type", "text/plain")
+                .body("unexpected request to mock_never_any");
         })
         .await
 }
@@ -288,6 +331,7 @@ async fn serve_json_body<'a>(
     body: &str,
     when: impl FnOnce(When) -> When,
 ) -> Mock<'a> {
+    assert_path_without_query(path);
     server
         .mock_async(|w, then| {
             when(w.method(GET).path(path));
