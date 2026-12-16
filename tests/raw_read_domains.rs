@@ -6,52 +6,14 @@
 
 mod support;
 
-use std::collections::BTreeSet;
-
-use httpmock::{Method::GET, Mock, MockServer};
+use httpmock::{Method::GET, MockServer};
 use lpcli::client::{Collection, LaunchpadClient};
 use lpcli::{cves, packages, people, projects, questions, specifications, translations, webhooks};
-use serde::Serialize;
 use serde_json::{Value, json};
-use support::Fixture;
+use support::{Fixture, assert_all, mock_any_get_json, mock_get_json, unmodelled_fields};
 
 fn client(server: &MockServer) -> LaunchpadClient {
     LaunchpadClient::anonymous().with_base_url(server.base_url())
-}
-
-/// Serve `body` for `GET path` with any query.
-async fn mock_json<'a>(server: &'a MockServer, path: &str, body: &Value) -> Mock<'a> {
-    server
-        .mock_async(|when, then| {
-            when.method(GET).path(path);
-            then.status(200)
-                .header("content-type", "application/json")
-                .body(body.to_string());
-        })
-        .await
-}
-
-/// Serve `body` for every GET request.
-async fn mock_any_json<'a>(server: &'a MockServer, body: &Value) -> Mock<'a> {
-    server
-        .mock_async(|when, then| {
-            when.method(GET);
-            then.status(200)
-                .header("content-type", "application/json")
-                .body(body.to_string());
-        })
-        .await
-}
-
-/// Top-level members of `raw` that the typed value does not model.
-fn unmodelled_fields(raw: &Value, typed: &impl Serialize) -> BTreeSet<String> {
-    let typed = serde_json::to_value(typed).expect("typed value serializes");
-    raw.as_object()
-        .expect("entry is a JSON object")
-        .keys()
-        .filter(|key| typed.get(key.as_str()).is_none())
-        .cloned()
-        .collect()
 }
 
 #[tokio::test]
@@ -99,6 +61,65 @@ async fn typed_wrappers_still_decode_the_same_entries() {
         "the raw entry keeps fields the typed Project drops"
     );
     mock.assert_calls_async(2).await;
+}
+
+/// Exercises `Fixture::load_or_record_url` and `Fixture::serve_rebased` across
+/// two real Launchpad collection pages (`launchpad` currently has 8 series, so
+/// `ws.size=5` produces a two-page collection; adjust `ws.size` if Launchpad's
+/// series count ever drops to <=5 or grows past 10 on a future re-record).
+#[tokio::test]
+async fn recorded_multipage_collection_follows_rebased_next_link() {
+    let server = MockServer::start_async().await;
+    let page1 = Fixture::load_or_record(
+        "raw_read_domains/launchpad_series_page1",
+        "/launchpad/series?ws.size=5",
+    )
+    .await;
+    let next_link = page1.json()["next_collection_link"]
+        .as_str()
+        .expect("page 1 fixture must include next_collection_link")
+        .to_owned();
+    let page2 =
+        Fixture::load_or_record_url("raw_read_domains/launchpad_series_page2", &next_link).await;
+
+    let base = server.base_url();
+    let expected_page1 = page1.json_rebased(&base);
+    let expected_page2 = page2.json_rebased(&base);
+    assert!(
+        expected_page2.get("next_collection_link").is_none(),
+        "page 2 fixture should terminate the collection"
+    );
+
+    let mock1 = page1
+        .serve_rebased(&server, "/launchpad/series", |when| {
+            when.query_param_count(".*", ".*", 0)
+        })
+        .await;
+    let mock2 = page2
+        .serve_rebased(&server, "/launchpad/series", |when| {
+            when.query_param("ws.start", "5")
+        })
+        .await;
+
+    let raw = projects::list_project_series_raw(&client(&server), "launchpad")
+        .await
+        .unwrap();
+
+    let mut expected_entries = expected_page1["entries"].as_array().unwrap().clone();
+    expected_entries.extend(
+        expected_page2["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .cloned(),
+    );
+    assert!(expected_entries.len() > 5);
+    assert_eq!(raw.raw["entries"], Value::Array(expected_entries.clone()));
+    assert_eq!(raw.raw["total_size"], expected_page1["total_size"]);
+    assert_eq!(raw.raw["start"], expected_page1["start"]);
+    assert!(raw.raw.get("next_collection_link").is_none());
+    assert_eq!(raw.value.len(), expected_entries.len());
+    assert_all(&[mock1, mock2]).await;
 }
 
 #[tokio::test]
@@ -201,7 +222,7 @@ async fn fetch_all_raw_collections_pass_total_size_link_through() {
             "iscurrent_extra": null
         }]
     });
-    let mock = mock_json(&server, "/ubuntu/noble", &page).await;
+    let mock = mock_get_json(&server, "/ubuntu/noble", &page).await;
 
     let raw = translations::get_distro_series_templates_raw(&client(&server), "ubuntu", "noble")
         .await
@@ -221,7 +242,7 @@ async fn every_collection_raw_wrapper_returns_launchpad_collection_shape() {
         "unknown_field": null, "date_created": "2020-02-02T02:02:02.5+00:00"
     });
     let page = json!({"total_size": 1, "start": 0, "entries": [entry]});
-    let _mock = mock_any_json(&server, &page).await;
+    let _mock = mock_any_get_json(&server, &page).await;
     let client = client(&server);
 
     let raws: Vec<Value> = vec![
@@ -456,7 +477,7 @@ async fn cve_search_is_incomplete_when_launchpad_hits_the_limit() {
         "start": 0,
         "entries": [cve("2024-0001", "a"), cve("2024-0002", "b")]
     });
-    let _mock = mock_json(&server, "/bugs/cve", &page).await;
+    let _mock = mock_get_json(&server, "/bugs/cve", &page).await;
     let client = client(&server);
 
     let limited = cves::search_cves_raw(
@@ -488,7 +509,7 @@ async fn single_entry_raw_wrappers_return_exact_json() {
         "version": "1", "date_created": "2021-03-04T05:06:07.000001+00:00",
         "lp_only_field": {"a": null}
     });
-    let _mock = mock_any_json(&server, &entry).await;
+    let _mock = mock_any_get_json(&server, &entry).await;
     let client = client(&server);
 
     let raws: Vec<Value> = vec![
@@ -550,8 +571,8 @@ async fn person_bugs_and_question_messages_raw_keep_collection_metadata() {
             "web_link": null, "new_status": "Open"
         }]
     });
-    let _bugs = mock_json(&server, "/bugs", &bug_tasks).await;
-    let _messages = mock_json(&server, "/ubuntu/+question/9/messages", &messages).await;
+    let _bugs = mock_get_json(&server, "/bugs", &bug_tasks).await;
+    let _messages = mock_get_json(&server, "/ubuntu/+question/9/messages", &messages).await;
     let client = client(&server);
 
     let bugs = people::get_person_bugs_raw(&client, "jdoe").await.unwrap();
@@ -604,9 +625,9 @@ async fn anonymous_client_default_and_webhook_reads_work_without_authentication(
         "entries": [delivery_entry]
     });
 
-    let hooks_mock = mock_json(&server, "/launchpad/webhooks", &hooks_page).await;
-    let single_hook_mock = mock_json(&server, "/launchpad/+webhook/1", &hook_entry).await;
-    let deliveries_mock = mock_json(
+    let hooks_mock = mock_get_json(&server, "/launchpad/webhooks", &hooks_page).await;
+    let single_hook_mock = mock_get_json(&server, "/launchpad/+webhook/1", &hook_entry).await;
+    let deliveries_mock = mock_get_json(
         &server,
         "/launchpad/+webhook/1/deliveries",
         &deliveries_page,

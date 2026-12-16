@@ -1,0 +1,19 @@
+{
+  "active": true,
+  "base_url": "https://bugs.debian.org/",
+  "base_url_aliases": [
+    "http://bugs.donarmstrong.com/"
+  ],
+  "bug_tracker_type": "Debbugs",
+  "contact_details": null,
+  "has_lp_plugin": null,
+  "http_etag": "\"964eb2e434a52118d31f3bff797f8eff3e866d6c-67ca0ead10b33a60ad214f747c6d80504b23e4af\"",
+  "name": "debbugs",
+  "registrant_link": "https://api.launchpad.net/devel/~sabdfl",
+  "resource_type_link": "https://api.launchpad.net/devel/#bug_tracker",
+  "self_link": "https://api.launchpad.net/devel/bugs/bugtrackers/debbugs",
+  "summary": "Bug tracker for debian project.",
+  "title": "Debian Bug tracker",
+  "watches_collection_link": "https://api.launchpad.net/devel/bugs/bugtrackers/debbugs/watches",
+  "web_link": "https://bugs.launchpad.net/bugs/bugtrackers/debbugs"
+}

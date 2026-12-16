@@ -1,6 +1,6 @@
 [package]
 name = "lpcli"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 description = "A command-line client for Launchpad.net"
 license = "GPL-3.0-or-later"
@@ -137,10 +137,10 @@ windows-native-keyring-store = { version = "1", optional = true }
 # Deterministic timer tests without real retry delays
 tokio = { version = "1", features = ["test-util"] }
 tokio-test = "0.4"
-mockito = "1"
-# HTTP mock server for tests that replay recorded Launchpad responses from
-# tests/fixtures/.  Its `record` feature is left off: it pulls in serde_yaml
-# and the unmaintained unsafe-libyaml (RUSTSEC-2024-0449).
+# HTTP mock server for library, CLI, and integration tests (including replaying
+# recorded Launchpad responses from tests/fixtures/).  Its `record` feature is
+# left off: it pulls in serde_yaml and the unmaintained unsafe-libyaml
+# (RUSTSEC-2024-0449).
 httpmock = { version = "0.9.0", default-features = false }
 dirs = "7"
 tempfile = "3"

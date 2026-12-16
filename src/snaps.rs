@@ -526,6 +526,10 @@ fn urlenc(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use httpmock::Method::GET;
+    #[cfg(feature = "authentication")]
+    use httpmock::Method::POST;
+    use httpmock::MockServer;
 
     #[test]
     fn snap_deserialise_minimal() {
@@ -676,8 +680,8 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_snap_url_rejects_untrusted_or_malformed_self_links() {
-        let mut server = mockito::Server::new_async().await;
-        let base = server.url();
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
         let client = LaunchpadClient::anonymous().with_base_url(base.clone());
         let snap = SnapRef {
             owner: "jdoe",
@@ -704,13 +708,13 @@ mod tests {
                 }]
             });
             let mock = server
-                .mock("GET", "/+snaps")
-                .match_query(mockito::Matcher::AllOf(vec![
-                    mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
-                    mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~jdoe")),
-                ]))
-                .with_body(body.to_string())
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(GET)
+                        .path("/+snaps")
+                        .query_param("ws.op", "findByOwner")
+                        .query_param("owner", format!("{base}/~jdoe"));
+                    then.status(200).body(body.to_string());
+                })
                 .await;
 
             let err = resolve_snap_url(&client, &snap, LpError::NotFound("orig".into()))
@@ -721,6 +725,7 @@ mod tests {
                 "bad link {bad_link} gave {err:?}"
             );
             mock.assert_async().await;
+            mock.delete_async().await;
         }
 
         // A self_link equal to the already-attempted owner-level URL must not
@@ -734,13 +739,13 @@ mod tests {
             }]
         });
         let owner_mock = server
-            .mock("GET", "/+snaps")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
-                mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~jdoe")),
-            ]))
-            .with_body(owner_body.to_string())
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+snaps")
+                    .query_param("ws.op", "findByOwner")
+                    .query_param("owner", format!("{base}/~jdoe"));
+                then.status(200).body(owner_body.to_string());
+            })
             .await;
         let err = resolve_snap_url(&client, &snap, LpError::NotFound("orig".into()))
             .await
@@ -754,8 +759,8 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_snap_url_preserves_not_found_for_unknown_owner_and_propagates_5xx() {
-        let mut server = mockito::Server::new_async().await;
-        let base = server.url();
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
         let client = LaunchpadClient::anonymous().with_base_url(base.clone());
         let snap = SnapRef {
             owner: "nonexistent",
@@ -764,14 +769,14 @@ mod tests {
         };
 
         let bad_owner = server
-            .mock("GET", "/+snaps")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
-                mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~nonexistent")),
-            ]))
-            .with_status(400)
-            .with_body(format!("owner: No such object \"{base}/~nonexistent\"."))
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+snaps")
+                    .query_param("ws.op", "findByOwner")
+                    .query_param("owner", format!("{base}/~nonexistent"));
+                then.status(400)
+                    .body(format!("owner: No such object \"{base}/~nonexistent\"."));
+            })
             .await;
 
         let err = resolve_snap_url(&client, &snap, LpError::NotFound("orig-404".into()))
@@ -782,16 +787,16 @@ mod tests {
             "{err:?}"
         );
         bad_owner.assert_async().await;
+        bad_owner.delete_async().await;
 
         let server_err = server
-            .mock("GET", "/+snaps")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
-                mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~nonexistent")),
-            ]))
-            .with_status(502)
-            .with_body("Bad Gateway")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+snaps")
+                    .query_param("ws.op", "findByOwner")
+                    .query_param("owner", format!("{base}/~nonexistent"));
+                then.status(502).body("Bad Gateway");
+            })
             .await;
         let err = resolve_snap_url(&client, &snap, LpError::NotFound("orig-404".into()))
             .await
@@ -802,8 +807,8 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_snap_url_ambiguous_handles_missing_links_and_sanitizes() {
-        let mut server = mockito::Server::new_async().await;
-        let base = server.url();
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
         let client = LaunchpadClient::anonymous().with_base_url(base.clone());
         let snap = SnapRef {
             owner: "jdoe",
@@ -821,13 +826,13 @@ mod tests {
             ]
         });
         let mock_no_links = server
-            .mock("GET", "/+snaps")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
-                mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~jdoe")),
-            ]))
-            .with_body(body_no_links.to_string())
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+snaps")
+                    .query_param("ws.op", "findByOwner")
+                    .query_param("owner", format!("{base}/~jdoe"));
+                then.status(200).body(body_no_links.to_string());
+            })
             .await;
         let err = resolve_snap_url(&client, &snap, LpError::NotFound("orig".into()))
             .await
@@ -838,6 +843,7 @@ mod tests {
         assert!(msg.starts_with("2 snap recipes owned by 'jdoe'"), "{msg}");
         assert!(!msg.contains(": ."), "{msg}");
         mock_no_links.assert_async().await;
+        mock_no_links.delete_async().await;
 
         // Unsafe characters and query secrets in candidate links are stripped.
         let body_dirty = serde_json::json!({
@@ -855,13 +861,13 @@ mod tests {
             ]
         });
         let mock_dirty = server
-            .mock("GET", "/+snaps")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
-                mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~jdoe")),
-            ]))
-            .with_body(body_dirty.to_string())
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+snaps")
+                    .query_param("ws.op", "findByOwner")
+                    .query_param("owner", format!("{base}/~jdoe"));
+                then.status(200).body(body_dirty.to_string());
+            })
             .await;
         let err = resolve_snap_url(&client, &snap, LpError::NotFound("orig".into()))
             .await
@@ -880,8 +886,8 @@ mod tests {
     #[cfg(feature = "authentication")]
     #[tokio::test]
     async fn request_snap_builds_resolves_project_and_blocks_cross_origin_redirect() {
-        let mut server = mockito::Server::new_async().await;
-        let base = server.url();
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
         let client = LaunchpadClient::anonymous().with_base_url(base.clone());
         let snap = SnapRef {
             owner: "jdoe",
@@ -891,43 +897,46 @@ mod tests {
         let archive = format!("{base}/ubuntu/+archive/primary");
 
         let owner_404 = server
-            .mock("POST", "/~jdoe/+snap/my-snap")
-            .with_status(404)
-            .with_body("Object: <Person jdoe>, name: 'my-snap'")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST).path("/~jdoe/+snap/my-snap");
+                then.status(404)
+                    .body("Object: <Person jdoe>, name: 'my-snap'");
+            })
             .await;
         let find_ok = server
-            .mock("GET", "/+snaps")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
-                mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~jdoe")),
-            ]))
-            .with_body(
-                serde_json::json!({
-                    "total_size": 1,
-                    "start": 0,
-                    "entries": [{
-                        "name": "my-snap",
-                        "self_link": format!("{base}/~jdoe/my-proj/+snap/my-snap"),
-                    }]
-                })
-                .to_string(),
-            )
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+snaps")
+                    .query_param("ws.op", "findByOwner")
+                    .query_param("owner", format!("{base}/~jdoe"));
+                then.status(200).body(
+                    serde_json::json!({
+                        "total_size": 1,
+                        "start": 0,
+                        "entries": [{
+                            "name": "my-snap",
+                            "self_link": format!("{base}/~jdoe/my-proj/+snap/my-snap"),
+                        }]
+                    })
+                    .to_string(),
+                );
+            })
             .await;
         let scoped_post = server
-            .mock("POST", "/~jdoe/my-proj/+snap/my-snap")
-            .with_status(201)
-            .with_header(
-                "Location",
-                &format!("{base}/~jdoe/my-proj/+snap/my-snap/+build-request/7"),
-            )
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST).path("/~jdoe/my-proj/+snap/my-snap");
+                then.status(201).header(
+                    "Location",
+                    format!("{base}/~jdoe/my-proj/+snap/my-snap/+build-request/7"),
+                );
+            })
             .await;
         let read_back = server
-            .mock("GET", "/~jdoe/my-proj/+snap/my-snap/+build-request/7")
-            .with_body(r#"{"status":"Pending"}"#)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/~jdoe/my-proj/+snap/my-snap/+build-request/7");
+                then.status(200).body(r#"{"status":"Pending"}"#);
+            })
             .await;
 
         let raw = request_snap_builds_raw(&client, &snap, &archive, "Release")
@@ -938,32 +947,41 @@ mod tests {
         find_ok.assert_async().await;
         scoped_post.assert_async().await;
         read_back.assert_async().await;
+        owner_404.delete_async().await;
+        find_ok.delete_async().await;
 
-        // A cross-origin self_link must never receive a POST.
+        // A cross-origin self_link must never receive a POST (verified against
+        // a real second local server, not just an unresolvable hostname).
+        let foreign = MockServer::start_async().await;
+        let foreign_hit = crate::test_support::mock_never_foreign(&foreign).await;
         let owner_404_2 = server
-            .mock("POST", "/~jdoe/+snap/my-snap")
-            .with_status(404)
-            .with_body("Object: <Person jdoe>, name: 'my-snap'")
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST).path("/~jdoe/+snap/my-snap");
+                then.status(404)
+                    .body("Object: <Person jdoe>, name: 'my-snap'");
+            })
             .await;
         let find_evil = server
-            .mock("GET", "/+snaps")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "findByOwner".into()),
-                mockito::Matcher::UrlEncoded("owner".into(), format!("{base}/~jdoe")),
-            ]))
-            .with_body(
-                serde_json::json!({
-                    "total_size": 1,
-                    "start": 0,
-                    "entries": [{
-                        "name": "my-snap",
-                        "self_link": "https://evil.example/~jdoe/my-proj/+snap/my-snap",
-                    }]
-                })
-                .to_string(),
-            )
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+snaps")
+                    .query_param("ws.op", "findByOwner")
+                    .query_param("owner", format!("{base}/~jdoe"));
+                then.status(200).body(
+                    serde_json::json!({
+                        "total_size": 1,
+                        "start": 0,
+                        "entries": [{
+                            "name": "my-snap",
+                            "self_link": format!(
+                                "{}/~jdoe/my-proj/+snap/my-snap",
+                                foreign.base_url()
+                            ),
+                        }]
+                    })
+                    .to_string(),
+                );
+            })
             .await;
         let err = request_snap_builds_raw(&client, &snap, &archive, "Release")
             .await
@@ -971,5 +989,6 @@ mod tests {
         assert!(matches!(err, LpError::Other(_)), "{err:?}");
         owner_404_2.assert_async().await;
         find_evil.assert_async().await;
+        foreign_hit.assert_calls_async(0).await;
     }
 }

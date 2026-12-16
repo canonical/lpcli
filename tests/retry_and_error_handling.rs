@@ -1,7 +1,7 @@
 //! Integration tests for retry/back-off logic and non-2xx error classification.
 //!
 //! These tests exercise `LaunchpadClient` end-to-end against a local mock
-//! server (mockito) and do **not** contact the real Launchpad API.
+//! server (`httpmock`) and do **not** contact the real Launchpad API.
 //!
 //! Coverage:
 //! * 429 → rate-limit (max_retries=0)
@@ -15,8 +15,11 @@
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
+use httpmock::Method::GET;
+#[cfg(feature = "authentication")]
+use httpmock::Method::POST;
+use httpmock::MockServer;
 use lpcli::{client::LaunchpadClient, error::LpError};
-use mockito::Server;
 
 // ---------------------------------------------------------------------------
 // Rate-limit (429) tests
@@ -26,16 +29,16 @@ use mockito::Server;
 /// surfaced as `LpError::RateLimit` without any retry attempt.
 #[tokio::test]
 async fn rate_limit_no_retry_returns_rate_limit_error() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let mock = server
-        .mock("GET", "/bugs/1")
-        .with_status(429)
-        .expect(1) // exactly one call – the default (no retry)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/bugs/1");
+            then.status(429);
+        })
         .await;
 
-    let client = LaunchpadClient::anonymous().with_base_url(server.url());
+    let client = LaunchpadClient::anonymous().with_base_url(server.base_url());
     let err = client
         .get::<serde_json::Value>("/bugs/1")
         .await
@@ -46,24 +49,24 @@ async fn rate_limit_no_retry_returns_rate_limit_error() {
         "expected RateLimit, got: {err}"
     );
 
-    mock.assert_async().await;
+    mock.assert_calls_async(1).await;
 }
 
 /// With `max_retries=2` on an endpoint that always returns 429 the client
 /// should make exactly 3 calls (1 initial + 2 retries) before giving up.
 #[tokio::test]
 async fn rate_limit_retried_exhausted() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let mock = server
-        .mock("GET", "/bugs/1")
-        .with_status(429)
-        .expect(3) // initial + 2 retries
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/bugs/1");
+            then.status(429);
+        })
         .await;
 
     let client = LaunchpadClient::anonymous()
-        .with_base_url(server.url())
+        .with_base_url(server.base_url())
         .with_max_retries(2)
         .with_retry_delay_ms(1); // keep the test fast
 
@@ -77,25 +80,24 @@ async fn rate_limit_retried_exhausted() {
         "expected RateLimit, got: {err}"
     );
 
-    mock.assert_async().await;
+    mock.assert_calls_async(3).await; // initial + 2 retries
 }
 
 /// The `Retry-After` header value from the **final** 429 response (after all
 /// retries are exhausted) is surfaced in the `retry_after_secs` field.
 #[tokio::test]
 async fn rate_limit_retry_after_header_is_captured() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let mock = server
-        .mock("GET", "/bugs/1")
-        .with_status(429)
-        .with_header("Retry-After", "12")
-        .expect(2) // initial + 1 retry
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/bugs/1");
+            then.status(429).header("Retry-After", "12");
+        })
         .await;
 
     let client = LaunchpadClient::anonymous()
-        .with_base_url(server.url())
+        .with_base_url(server.base_url())
         .with_max_retries(1)
         .with_retry_delay_ms(1);
 
@@ -113,7 +115,7 @@ async fn rate_limit_retry_after_header_is_captured() {
         other => panic!("expected RateLimit with retry_after_secs=Some(12), got: {other}"),
     }
 
-    mock.assert_async().await;
+    mock.assert_calls_async(2).await; // initial + 1 retry
 }
 
 // ---------------------------------------------------------------------------
@@ -194,7 +196,7 @@ fn ceil_seconds(duration: Duration) -> u64 {
 
 #[tokio::test]
 async fn retry_after_future_dates_surface_bounded_metadata_in_all_handlers() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
     let header = httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(120));
     // Round-trip the header because HTTP dates have only whole-second precision.
     let target = httpdate::parse_http_date(&header).expect("valid generated HTTP date");
@@ -204,7 +206,7 @@ async fn retry_after_future_dates_surface_bounded_metadata_in_all_handlers() {
         date.strftime("%A, %d-%b-%y %H:%M:%S GMT").to_string(),
         date.strftime("%a %b %e %H:%M:%S %Y").to_string(),
     ];
-    let base = server.url();
+    let base = server.base_url();
     let client = LaunchpadClient::anonymous()
         .with_base_url(&base)
         .with_max_retries(0);
@@ -212,11 +214,10 @@ async fn retry_after_future_dates_surface_bounded_metadata_in_all_handlers() {
     for header in headers {
         for &(method, path) in RETRY_AFTER_CASES {
             let mock = server
-                .mock(method, path)
-                .with_status(429)
-                .with_header("Retry-After", &header)
-                .expect(1)
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(method).path(path);
+                    then.status(429).header("Retry-After", &header);
+                })
                 .await;
             let before = SystemTime::now();
             let err = retry_after_request(&client, &base, path)
@@ -230,16 +231,16 @@ async fn retry_after_future_dates_surface_bounded_metadata_in_all_handlers() {
                 (lower..=upper).contains(&seconds),
                 "{path}, {header}: {seconds} not in {lower}..={upper}"
             );
-            mock.assert_async().await;
-            mock.remove_async().await;
+            mock.assert_calls_async(1).await;
+            mock.delete_async().await;
         }
     }
 }
 
 #[tokio::test]
 async fn retry_after_invalid_missing_integer_and_expired_metadata_in_all_handlers() {
-    let mut server = Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let client = LaunchpadClient::anonymous()
         .with_base_url(&base)
         .with_max_retries(0);
@@ -253,8 +254,7 @@ async fn retry_after_invalid_missing_integer_and_expired_metadata_in_all_handler
         (Some("1.5"), None),
         (Some("18446744073709551616"), None),
         // Non-ASCII header bytes ("１２") are covered by the raw TCP test below
-        // because mockito::Mock::with_header uses HeaderValue::try_from(&String),
-        // which rejects non-ASCII characters starting in http 1.6.0.
+        // because http 1.6+ rejects non-ASCII characters in HeaderValue.
         (Some("0"), Some(0)),
         (Some("00012"), Some(12)),
         (Some(expired.as_str()), Some(0)),
@@ -262,17 +262,21 @@ async fn retry_after_invalid_missing_integer_and_expired_metadata_in_all_handler
 
     for (header, expected) in cases {
         for &(method, path) in RETRY_AFTER_CASES {
-            let mut builder = server.mock(method, path).with_status(429).expect(1);
-            if let Some(header) = header {
-                builder = builder.with_header("Retry-After", header);
-            }
-            let mock = builder.create_async().await;
+            let mock = server
+                .mock_async(|when, then| {
+                    when.method(method).path(path);
+                    let then = then.status(429);
+                    if let Some(header) = header {
+                        then.header("Retry-After", header);
+                    }
+                })
+                .await;
             let err = retry_after_request(&client, &base, path)
                 .await
                 .expect_err("429");
             assert_eq!(rate_limit_seconds(err), expected, "{path}, {header:?}");
-            mock.assert_async().await;
-            mock.remove_async().await;
+            mock.assert_calls_async(1).await;
+            mock.delete_async().await;
         }
     }
 }
@@ -329,8 +333,8 @@ async fn retry_after_non_ascii_header_bytes_produce_none_metadata_in_all_handler
 
 #[tokio::test]
 async fn retry_after_expired_date_retries_then_succeeds_without_fallback() {
-    let mut server = Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let expired = httpdate::fmt_http_date(SystemTime::UNIX_EPOCH);
     let client = LaunchpadClient::anonymous()
         .with_base_url(&base)
@@ -339,26 +343,29 @@ async fn retry_after_expired_date_retries_then_succeeds_without_fallback() {
 
     for &(method, path) in RETRY_AFTER_CASES {
         let limited = server
-            .mock(method, path)
-            .with_status(429)
-            .with_header("Retry-After", &expired)
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(method).path(path);
+                then.status(429)
+                    .header("Retry-After", &expired)
+                    .up_to_n_times(1);
+            })
             .await;
-        let status = if method == "GET" { 200 } else { 201 };
+        let status: u16 = if method == "GET" { 200 } else { 201 };
         let body = match path {
             "/get-json" | "/json" => "{}",
             "/pub/changelog" | "/pub/file.tar.gz" => "ok",
             _ => "",
         };
+        let location = format!("{base}/created");
         let success = server
-            .mock(method, path)
-            .with_status(status)
-            .with_header("content-type", "application/json")
-            .with_header("Location", &format!("{base}/created"))
-            .with_body(body)
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(method).path(path);
+                then.status(status)
+                    .header("content-type", "application/json")
+                    .header("Location", &location)
+                    .body(body)
+                    .up_to_n_times(1);
+            })
             .await;
         // A fallback would wait 60 seconds; bound failure without elapsed-time assertions.
         tokio::time::timeout(
@@ -368,15 +375,17 @@ async fn retry_after_expired_date_retries_then_succeeds_without_fallback() {
         .await
         .expect("expired date must bypass the fallback delay")
         .expect("retry must reach the successful response");
-        limited.assert_async().await;
-        success.assert_async().await;
+        limited.assert_calls_async(1).await;
+        success.assert_calls_async(1).await;
+        limited.delete_async().await;
+        success.delete_async().await;
     }
 }
 
 #[tokio::test]
 async fn retry_after_expired_date_exhausts_exact_retry_count_in_all_handlers() {
-    let mut server = Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let expired = httpdate::fmt_http_date(SystemTime::UNIX_EPOCH);
 
     for max_retries in [0, 2] {
@@ -386,18 +395,17 @@ async fn retry_after_expired_date_exhausts_exact_retry_count_in_all_handlers() {
             .with_retry_delay_ms(1);
         for &(method, path) in RETRY_AFTER_CASES {
             let mock = server
-                .mock(method, path)
-                .with_status(429)
-                .with_header("Retry-After", &expired)
-                .expect(1 + max_retries as usize)
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(method).path(path);
+                    then.status(429).header("Retry-After", &expired);
+                })
                 .await;
             let err = retry_after_request(&client, &base, path)
                 .await
                 .expect_err("exhausted 429s");
             assert_eq!(rate_limit_seconds(err), Some(0), "{path}, {max_retries}");
-            mock.assert_async().await;
-            mock.remove_async().await;
+            mock.assert_calls_async(1 + max_retries as usize).await;
+            mock.delete_async().await;
         }
     }
 }
@@ -410,18 +418,17 @@ async fn retry_after_expired_date_exhausts_exact_retry_count_in_all_handlers() {
 /// returned as `LpError::Api { status: 500 }`.
 #[tokio::test]
 async fn server_error_5xx_is_retried_and_returns_api_error() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let mock = server
-        .mock("GET", "/projects/ubuntu")
-        .with_status(500)
-        .with_body("internal server error")
-        .expect(3) // initial + 2 retries
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/projects/ubuntu");
+            then.status(500).body("internal server error");
+        })
         .await;
 
     let client = LaunchpadClient::anonymous()
-        .with_base_url(server.url())
+        .with_base_url(server.base_url())
         .with_max_retries(2)
         .with_retry_delay_ms(1);
 
@@ -437,23 +444,23 @@ async fn server_error_5xx_is_retried_and_returns_api_error() {
         other => panic!("expected Api error, got: {other}"),
     }
 
-    mock.assert_async().await;
+    mock.assert_calls_async(3).await; // initial + 2 retries
 }
 
 /// A 503 Service Unavailable is treated the same as other 5xx errors.
 #[tokio::test]
 async fn server_error_503_is_retried() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let mock = server
-        .mock("GET", "/bugs/2")
-        .with_status(503)
-        .expect(2) // initial + 1 retry
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/bugs/2");
+            then.status(503);
+        })
         .await;
 
     let client = LaunchpadClient::anonymous()
-        .with_base_url(server.url())
+        .with_base_url(server.base_url())
         .with_max_retries(1)
         .with_retry_delay_ms(1);
 
@@ -467,7 +474,7 @@ async fn server_error_503_is_retried() {
         "expected Api(503), got: {err}"
     );
 
-    mock.assert_async().await;
+    mock.assert_calls_async(2).await; // initial + 1 retry
 }
 
 // ---------------------------------------------------------------------------
@@ -478,18 +485,17 @@ async fn server_error_503_is_retried() {
 /// retry.  Making one call is enough to surface auth failures quickly.
 #[tokio::test]
 async fn unauthorized_401_is_not_retried() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let mock = server
-        .mock("GET", "/bugs/3")
-        .with_status(401)
-        .with_body("Unauthorized")
-        .expect(1) // must be called exactly once
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/bugs/3");
+            then.status(401).body("Unauthorized");
+        })
         .await;
 
     let client = LaunchpadClient::anonymous()
-        .with_base_url(server.url())
+        .with_base_url(server.base_url())
         .with_max_retries(3)
         .with_retry_delay_ms(1);
 
@@ -503,24 +509,23 @@ async fn unauthorized_401_is_not_retried() {
         "expected Api(401), got: {err}"
     );
 
-    mock.assert_async().await;
+    mock.assert_calls_async(1).await;
 }
 
 /// 403 Forbidden is returned immediately without retry.
 #[tokio::test]
 async fn forbidden_403_is_not_retried() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let mock = server
-        .mock("GET", "/bugs/4")
-        .with_status(403)
-        .with_body("Forbidden")
-        .expect(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/bugs/4");
+            then.status(403).body("Forbidden");
+        })
         .await;
 
     let client = LaunchpadClient::anonymous()
-        .with_base_url(server.url())
+        .with_base_url(server.base_url())
         .with_max_retries(3)
         .with_retry_delay_ms(1);
 
@@ -534,23 +539,23 @@ async fn forbidden_403_is_not_retried() {
         "expected Api(403), got: {err}"
     );
 
-    mock.assert_async().await;
+    mock.assert_calls_async(1).await;
 }
 
 /// 404 Not Found is returned as `LpError::NotFound` without retry.
 #[tokio::test]
 async fn not_found_404_is_not_retried() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let mock = server
-        .mock("GET", "/bugs/9999")
-        .with_status(404)
-        .expect(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/bugs/9999");
+            then.status(404);
+        })
         .await;
 
     let client = LaunchpadClient::anonymous()
-        .with_base_url(server.url())
+        .with_base_url(server.base_url())
         .with_max_retries(3)
         .with_retry_delay_ms(1);
 
@@ -564,24 +569,23 @@ async fn not_found_404_is_not_retried() {
         "expected NotFound, got: {err}"
     );
 
-    mock.assert_async().await;
+    mock.assert_calls_async(1).await;
 }
 
 /// 400 Bad Request is returned as `LpError::Api` without retry.
 #[tokio::test]
 async fn bad_request_400_is_not_retried() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let get_mock = server
-        .mock("GET", "/bugs")
-        .with_status(400)
-        .with_body("invalid query parameter")
-        .expect(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/bugs");
+            then.status(400).body("invalid query parameter");
+        })
         .await;
 
     let client = LaunchpadClient::anonymous()
-        .with_base_url(server.url())
+        .with_base_url(server.base_url())
         .with_max_retries(3)
         .with_retry_delay_ms(1);
 
@@ -599,16 +603,15 @@ async fn bad_request_400_is_not_retried() {
         }
         other => panic!("expected Api(400), got: {other}"),
     }
-    get_mock.assert_async().await;
+    get_mock.assert_calls_async(1).await;
 
     #[cfg(feature = "authentication")]
     {
         let post_mock = server
-            .mock("POST", "/bugs")
-            .with_status(400)
-            .with_body("missing required field 'title'")
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(POST).path("/bugs");
+                then.status(400).body("missing required field 'title'");
+            })
             .await;
 
         let params = HashMap::from([
@@ -631,7 +634,7 @@ async fn bad_request_400_is_not_retried() {
             }
             other => panic!("expected Api(400), got: {other}"),
         }
-        post_mock.assert_async().await;
+        post_mock.assert_calls_async(1).await;
     }
 }
 
@@ -643,14 +646,15 @@ async fn bad_request_400_is_not_retried() {
 /// once even when `max_retries` is set.
 #[tokio::test]
 async fn success_200_is_not_retried() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let mock = server
-        .mock("GET", "/bugs/10")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(
-            r#"{
+        .mock_async(|when, then| {
+            when.method(GET).path("/bugs/10");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    r#"{
                 "id": 10,
                 "title": "Sample bug",
                 "description": "desc",
@@ -662,13 +666,12 @@ async fn success_200_is_not_retried() {
                 "owner_link": null,
                 "users_affected_count": 0
             }"#,
-        )
-        .expect(1) // exactly one call
-        .create_async()
+                );
+        })
         .await;
 
     let client = LaunchpadClient::anonymous()
-        .with_base_url(server.url())
+        .with_base_url(server.base_url())
         .with_max_retries(3)
         .with_retry_delay_ms(1);
 
@@ -676,7 +679,7 @@ async fn success_200_is_not_retried() {
 
     assert_eq!(bug.id, 10);
 
-    mock.assert_async().await;
+    mock.assert_calls_async(1).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -688,18 +691,17 @@ async fn success_200_is_not_retried() {
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn post_non_retryable_422_returns_api_error() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let mock = server
-        .mock("POST", "/bugs")
-        .with_status(422)
-        .with_body("Unprocessable Entity")
-        .expect(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(POST).path("/bugs");
+            then.status(422).body("Unprocessable Entity");
+        })
         .await;
 
     let client = LaunchpadClient::anonymous()
-        .with_base_url(server.url())
+        .with_base_url(server.base_url())
         .with_max_retries(2)
         .with_retry_delay_ms(1);
 
@@ -714,7 +716,7 @@ async fn post_non_retryable_422_returns_api_error() {
         "expected Api(422), got: {err}"
     );
 
-    mock.assert_async().await;
+    mock.assert_calls_async(1).await;
 }
 
 /// A POST that returns 500 is retried and eventually surfaces as
@@ -722,18 +724,17 @@ async fn post_non_retryable_422_returns_api_error() {
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn post_5xx_is_retried() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let mock = server
-        .mock("POST", "/bugs")
-        .with_status(500)
-        .with_body("server error")
-        .expect(2) // initial + 1 retry
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(POST).path("/bugs");
+            then.status(500).body("server error");
+        })
         .await;
 
     let client = LaunchpadClient::anonymous()
-        .with_base_url(server.url())
+        .with_base_url(server.base_url())
         .with_max_retries(1)
         .with_retry_delay_ms(1);
 
@@ -748,7 +749,7 @@ async fn post_5xx_is_retried() {
         "expected Api(500), got: {err}"
     );
 
-    mock.assert_async().await;
+    mock.assert_calls_async(2).await; // initial + 1 retry
 }
 
 // ---------------------------------------------------------------------------
@@ -757,8 +758,8 @@ async fn post_5xx_is_retried() {
 
 #[tokio::test]
 async fn retry_after_exceeding_max_fails_fast_without_retrying_in_all_handlers() {
-    let mut server = Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let default_client = LaunchpadClient::anonymous()
         .with_base_url(&base)
         .with_max_retries(2)
@@ -768,11 +769,10 @@ async fn retry_after_exceeding_max_fails_fast_without_retrying_in_all_handlers()
     for header in ["3600", future_header.as_str()] {
         for &(method, path) in RETRY_AFTER_CASES {
             let mock = server
-                .mock(method, path)
-                .with_status(429)
-                .with_header("Retry-After", header)
-                .expect(1)
-                .create_async()
+                .mock_async(|when, then| {
+                    when.method(method).path(path);
+                    then.status(429).header("Retry-After", header);
+                })
                 .await;
             let err = tokio::time::timeout(
                 Duration::from_secs(5),
@@ -788,8 +788,8 @@ async fn retry_after_exceeding_max_fails_fast_without_retrying_in_all_handlers()
             } else {
                 assert!((3590..=3601).contains(&secs), "{path}: {secs}");
             }
-            mock.assert_async().await;
-            mock.remove_async().await;
+            mock.assert_calls_async(1).await;
+            mock.delete_async().await;
         }
     }
 
@@ -800,79 +800,75 @@ async fn retry_after_exceeding_max_fails_fast_without_retrying_in_all_handlers()
         .with_retry_delay_ms(1)
         .with_max_retry_after(Some(Duration::from_secs(1)));
     let mock = server
-        .mock("GET", "/get-json")
-        .with_status(429)
-        .with_header("Retry-After", "2")
-        .expect(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/get-json");
+            then.status(429).header("Retry-After", "2");
+        })
         .await;
     let err = retry_after_request(&short_cap_client, &base, "/get-json")
         .await
         .expect_err("2s > 1s cap must fail fast");
     assert_eq!(rate_limit_seconds(err), Some(2));
-    mock.assert_async().await;
+    mock.assert_calls_async(1).await;
 }
 
 #[tokio::test]
 async fn retry_after_within_max_retries_and_none_disables_cap() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     // A zero-second cap still allows zero-delay retries, while failing fast on 1s.
     let zero_cap_client = LaunchpadClient::anonymous()
-        .with_base_url(server.url())
+        .with_base_url(server.base_url())
         .with_max_retries(1)
         .with_retry_delay_ms(1)
         .with_max_retry_after(Some(Duration::ZERO));
     let zero_limited = server
-        .mock("GET", "/ok-on-zero")
-        .with_status(429)
-        .with_header("Retry-After", "0")
-        .expect(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/ok-on-zero");
+            then.status(429).header("Retry-After", "0").up_to_n_times(1);
+        })
         .await;
     let zero_ok = server
-        .mock("GET", "/ok-on-zero")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(r#"{"ok":true}"#)
-        .expect(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/ok-on-zero");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(r#"{"ok":true}"#);
+        })
         .await;
     let body: serde_json::Value = zero_cap_client.get("/ok-on-zero").await.unwrap();
     assert_eq!(body["ok"], true);
-    zero_limited.assert_async().await;
-    zero_ok.assert_async().await;
+    zero_limited.assert_calls_async(1).await;
+    zero_ok.assert_calls_async(1).await;
 
     let fail_on_one = server
-        .mock("GET", "/reject-one")
-        .with_status(429)
-        .with_header("Retry-After", "1")
-        .expect(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/reject-one");
+            then.status(429).header("Retry-After", "1");
+        })
         .await;
     let err = zero_cap_client
         .get::<serde_json::Value>("/reject-one")
         .await
         .unwrap_err();
     assert_eq!(rate_limit_seconds(err), Some(1));
-    fail_on_one.assert_async().await;
+    fail_on_one.assert_calls_async(1).await;
 
     // Passing `None` disables the cap so the exact same 1s Retry-After is retried.
     let unbounded_client = zero_cap_client.with_max_retry_after(None);
     let one_limited = server
-        .mock("GET", "/ok-when-unbounded")
-        .with_status(429)
-        .with_header("Retry-After", "1")
-        .expect(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/ok-when-unbounded");
+            then.status(429).header("Retry-After", "1").up_to_n_times(1);
+        })
         .await;
     let one_ok = server
-        .mock("GET", "/ok-when-unbounded")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(r#"{"ok":true}"#)
-        .expect(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/ok-when-unbounded");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(r#"{"ok":true}"#);
+        })
         .await;
     let body: serde_json::Value = tokio::time::timeout(
         Duration::from_secs(5),
@@ -882,6 +878,6 @@ async fn retry_after_within_max_retries_and_none_disables_cap() {
     .expect("1s Retry-After with unbounded cap should finish quickly")
     .unwrap();
     assert_eq!(body["ok"], true);
-    one_limited.assert_async().await;
-    one_ok.assert_async().await;
+    one_limited.assert_calls_async(1).await;
+    one_ok.assert_calls_async(1).await;
 }

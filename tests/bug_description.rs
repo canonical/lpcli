@@ -1,7 +1,7 @@
 //! Integration tests for bug description editing (`set_bug_description`).
 //!
 //! These tests exercise `bugs::set_bug_description` end-to-end against a local
-//! mock server (mockito) and do **not** contact the real Launchpad API.
+//! mock server (`httpmock`) and do **not** contact the real Launchpad API.
 //!
 //! Coverage:
 //! * PATCH is sent to the correct URL (`/bugs/{id}`) with a JSON body whose
@@ -11,8 +11,8 @@
 //! * Multi-line descriptions are sent verbatim.
 //! * API errors (e.g. 404) are surfaced correctly.
 
+use httpmock::{Method::PATCH, MockServer};
 use lpcli::{bugs, client::LaunchpadClient};
-use mockito::Server;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -45,26 +45,25 @@ fn bug_json(id: u64, description: &str) -> String {
 /// `set_bug_description` PATCHes the correct URL and returns the updated bug.
 #[tokio::test]
 async fn set_bug_description_patches_correct_url_and_returns_updated_bug() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let new_description = "Crash when unlocking the session with gdm.";
 
     let patch_mock = server
-        .mock("PATCH", "/bugs/42")
-        .match_header(
-            "content-type",
-            mockito::Matcher::Regex("application/json".into()),
-        )
-        .match_body(mockito::Matcher::JsonString(
-            r#"{"description": "Crash when unlocking the session with gdm."}"#.into(),
-        ))
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(bug_json(42, new_description))
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(PATCH)
+                .path("/bugs/42")
+                .header_includes("content-type", "application/json")
+                .json_body(serde_json::json!({
+                    "description": "Crash when unlocking the session with gdm."
+                }));
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(bug_json(42, new_description));
+        })
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::new(None).with_base_url(server.base_url());
 
     let bug = bugs::set_bug_description(&client, 42, new_description)
         .await
@@ -79,27 +78,26 @@ async fn set_bug_description_patches_correct_url_and_returns_updated_bug() {
 /// `set_bug_description` sends multi-line description text verbatim.
 #[tokio::test]
 async fn set_bug_description_sends_multiline_text_verbatim() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let new_description =
         "First line of the report.\n\nSteps to reproduce:\n1. Lock the session\n2. Unlock it";
 
     let patch_mock = server
-        .mock("PATCH", "/bugs/7")
-        .match_header(
-            "content-type",
-            mockito::Matcher::Regex("application/json".into()),
-        )
-        .match_body(mockito::Matcher::PartialJson(
-            serde_json::json!({ "description": new_description }),
-        ))
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(bug_json(7, new_description))
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(PATCH)
+                .path("/bugs/7")
+                .header_includes("content-type", "application/json")
+                .json_body_includes(
+                    serde_json::json!({ "description": new_description }).to_string(),
+                );
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(bug_json(7, new_description));
+        })
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::new(None).with_base_url(server.base_url());
 
     let bug = bugs::set_bug_description(&client, 7, new_description)
         .await
@@ -116,17 +114,18 @@ async fn set_bug_description_sends_multiline_text_verbatim() {
 /// not `LpError::Unauthorized`.
 #[tokio::test]
 async fn set_bug_description_surfaces_permission_error() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let patch_mock = server
-        .mock("PATCH", "/bugs/123")
-        .with_status(401)
-        .with_header("content-type", "text/plain")
-        .with_body("(<Bug at 0x7f00>, 'description', 'launchpad.Edit')")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(PATCH).path("/bugs/123");
+            then.status(401)
+                .header("content-type", "text/plain")
+                .body("(<Bug at 0x7f00>, 'description', 'launchpad.Edit')");
+        })
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::new(None).with_base_url(server.base_url());
 
     let err = bugs::set_bug_description(&client, 123, "no permission")
         .await
@@ -144,15 +143,16 @@ async fn set_bug_description_surfaces_permission_error() {
 /// `set_bug_description` surfaces API errors (e.g. 404) correctly.
 #[tokio::test]
 async fn set_bug_description_surfaces_not_found_error() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let patch_mock = server
-        .mock("PATCH", "/bugs/9999")
-        .with_status(404)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(PATCH).path("/bugs/9999");
+            then.status(404);
+        })
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::new(None).with_base_url(server.base_url());
 
     let err = bugs::set_bug_description(&client, 9999, "no such bug")
         .await

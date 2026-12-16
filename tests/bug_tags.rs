@@ -1,7 +1,7 @@
 //! Integration tests for bug tag management (`set_bug_tags`).
 //!
 //! These tests exercise `bugs::set_bug_tags` end-to-end against a local mock
-//! server (mockito) and do **not** contact the real Launchpad API.
+//! server (`httpmock`) and do **not** contact the real Launchpad API.
 //!
 //! Coverage:
 //! * PATCH is sent to the correct URL (`/bugs/{id}`) with a JSON body whose
@@ -11,8 +11,8 @@
 //! * Setting tags to an empty slice sends `{"tags": []}` and returns a bug
 //!   with an empty tag list.
 
+use httpmock::{Method::PATCH, MockServer};
 use lpcli::{bugs, client::LaunchpadClient};
-use mockito::Server;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -48,17 +48,18 @@ fn bug_json(id: u64, tags: &[&str]) -> String {
 /// `set_bug_tags` PATCHes the correct URL and returns the updated bug.
 #[tokio::test]
 async fn set_bug_tags_patches_correct_url_and_returns_updated_bug() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let patch_mock = server
-        .mock("PATCH", "/bugs/42")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(bug_json(42, &["regression", "jammy"]))
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(PATCH).path("/bugs/42");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(bug_json(42, &["regression", "jammy"]));
+        })
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::new(None).with_base_url(server.base_url());
     let new_tags: Vec<String> = vec!["regression".into(), "jammy".into()];
 
     let bug = bugs::set_bug_tags(&client, 42, &new_tags)
@@ -75,17 +76,18 @@ async fn set_bug_tags_patches_correct_url_and_returns_updated_bug() {
 /// with no tags.
 #[tokio::test]
 async fn set_bug_tags_with_empty_slice_clears_tags() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let patch_mock = server
-        .mock("PATCH", "/bugs/7")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(bug_json(7, &[]))
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(PATCH).path("/bugs/7");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(bug_json(7, &[]));
+        })
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::new(None).with_base_url(server.base_url());
 
     let bug = bugs::set_bug_tags(&client, 7, &[])
         .await
@@ -100,17 +102,18 @@ async fn set_bug_tags_with_empty_slice_clears_tags() {
 /// `set_bug_tags` with a single tag sets only that tag.
 #[tokio::test]
 async fn set_bug_tags_single_tag() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let patch_mock = server
-        .mock("PATCH", "/bugs/100")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(bug_json(100, &["java"]))
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(PATCH).path("/bugs/100");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(bug_json(100, &["java"]));
+        })
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::new(None).with_base_url(server.base_url());
     let new_tags: Vec<String> = vec!["java".into()];
 
     let bug = bugs::set_bug_tags(&client, 100, &new_tags)
@@ -125,15 +128,16 @@ async fn set_bug_tags_single_tag() {
 /// `set_bug_tags` surfaces API errors (e.g. 404) correctly.
 #[tokio::test]
 async fn set_bug_tags_surfaces_not_found_error() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     let patch_mock = server
-        .mock("PATCH", "/bugs/9999")
-        .with_status(404)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(PATCH).path("/bugs/9999");
+            then.status(404);
+        })
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::new(None).with_base_url(server.base_url());
 
     let err = bugs::set_bug_tags(&client, 9999, &["sometag".to_string()])
         .await
@@ -148,28 +152,25 @@ async fn set_bug_tags_surfaces_not_found_error() {
 }
 
 /// `set_bug_tags` sends a JSON body that includes the `tags` array, confirmed
-/// by checking that mockito receives the request at the expected path.
+/// by checking that `httpmock` receives the request at the expected path.
 #[tokio::test]
 async fn set_bug_tags_sends_json_body_with_tags_array() {
-    let mut server = Server::new_async().await;
+    let server = MockServer::start_async().await;
 
     // Match on the JSON body to verify the `tags` field is a proper JSON array.
     let patch_mock = server
-        .mock("PATCH", "/bugs/55")
-        .match_header(
-            "content-type",
-            mockito::Matcher::Regex("application/json".into()),
-        )
-        .match_body(mockito::Matcher::JsonString(
-            r#"{"tags": ["cricket", "badminton"]}"#.into(),
-        ))
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(bug_json(55, &["cricket", "badminton"]))
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(PATCH)
+                .path("/bugs/55")
+                .header_includes("content-type", "application/json")
+                .json_body(serde_json::json!({"tags": ["cricket", "badminton"]}));
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(bug_json(55, &["cricket", "badminton"]));
+        })
         .await;
 
-    let client = LaunchpadClient::new(None).with_base_url(server.url());
+    let client = LaunchpadClient::new(None).with_base_url(server.base_url());
     let new_tags: Vec<String> = vec!["cricket".into(), "badminton".into()];
 
     let bug = bugs::set_bug_tags(&client, 55, &new_tags)

@@ -78,6 +78,8 @@ pub mod queue;
 pub mod snaps;
 pub mod specifications;
 pub mod status;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod time;
 pub mod translations;
 pub mod webhooks;

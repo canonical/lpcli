@@ -1,10 +1,14 @@
 //! Phase 3 tests: Rich snapshots for bug commands, semantic ANSI colors,
 //! normalized usernames/dates, and `$PAGER` / `--no-pager` support.
 
+#[cfg(feature = "authentication")]
+use httpmock::Method::{PATCH, POST};
+use httpmock::{Method::GET, Mock, MockServer};
 use serde_json::{Value, json};
 
 use crate::output::Renderer as _;
 
+use super::mock_support::mock_get_json;
 use super::*;
 
 fn bug_command(argv: &[&str]) -> BugCommand {
@@ -16,7 +20,7 @@ fn bug_command(argv: &[&str]) -> BugCommand {
     command
 }
 
-async fn run_bug(server: &mockito::Server, argv: &[&str]) -> lpcli::error::Result<BugOutcome> {
+async fn run_bug(server: &MockServer, argv: &[&str]) -> lpcli::error::Result<BugOutcome> {
     let client = mock_read_client(server, true);
     bug_outcome(&client, bug_command(argv)).await
 }
@@ -33,22 +37,13 @@ fn collection(entries: Vec<Value>) -> Value {
     json!({"total_size": entries.len(), "start": 0, "entries": entries})
 }
 
-async fn mock_get(server: &mut mockito::Server, path: &str, body: &Value) -> mockito::Mock {
+async fn mock_redirect<'a>(server: &'a MockServer, path: &str, location: &str) -> Mock<'a> {
+    mock_support::assert_path_without_query(path);
     server
-        .mock("GET", path)
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(body.to_string())
-        .create_async()
-        .await
-}
-
-async fn mock_redirect(server: &mut mockito::Server, path: &str, location: &str) -> mockito::Mock {
-    server
-        .mock("GET", path)
-        .with_status(303)
-        .with_header("location", location)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path(path);
+            then.status(303).header("location", location);
+        })
         .await
 }
 
@@ -58,10 +53,10 @@ async fn mock_redirect(server: &mut mockito::Server, path: &str, location: &str)
 
 #[tokio::test]
 async fn bug_show_rich_matches_snapshot() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
-    let _bug = mock_get(
-        &mut server,
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
+    let _bug = mock_get_json(
+        &server,
         "/bugs/42",
         &json!({
             "id": 42,
@@ -74,8 +69,8 @@ async fn bug_show_rich_matches_snapshot() {
         }),
     )
     .await;
-    let _tasks = mock_get(
-        &mut server,
+    let _tasks = mock_get_json(
+        &server,
         "/bugs/42/bug_tasks",
         &collection(vec![
             json!({
@@ -97,8 +92,8 @@ async fn bug_show_rich_matches_snapshot() {
         ]),
     )
     .await;
-    let _attachments = mock_get(
-        &mut server,
+    let _attachments = mock_get_json(
+        &server,
         "/bugs/42/attachments",
         &collection(vec![json!({
             "title": "fix.patch",
@@ -109,7 +104,7 @@ async fn bug_show_rich_matches_snapshot() {
     )
     .await;
     let _dl = mock_redirect(
-        &mut server,
+        &server,
         "/attachments/1/data",
         "https://launchpadlibrarian.net/999/fix.patch",
     )
@@ -123,10 +118,10 @@ async fn bug_show_rich_matches_snapshot() {
 
 #[tokio::test]
 async fn bug_tasks_rich_matches_snapshot() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
-    let _tasks = mock_get(
-        &mut server,
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
+    let _tasks = mock_get_json(
+        &server,
         "/bugs/42/bug_tasks",
         &collection(vec![
             json!({
@@ -156,11 +151,11 @@ async fn bug_tasks_rich_matches_snapshot() {
 
 #[tokio::test]
 async fn bug_comments_rich_matches_snapshot() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let msg_link = format!("{base}/bugs/42/messages/1");
-    let _comments = mock_get(
-        &mut server,
+    let _comments = mock_get_json(
+        &server,
         "/bugs/42/messages",
         &collection(vec![
             json!({
@@ -180,8 +175,8 @@ async fn bug_comments_rich_matches_snapshot() {
         ]),
     )
     .await;
-    let _attachments = mock_get(
-        &mut server,
+    let _attachments = mock_get_json(
+        &server,
         "/bugs/42/attachments",
         &collection(vec![json!({
             "title": "trace.log",
@@ -193,7 +188,7 @@ async fn bug_comments_rich_matches_snapshot() {
     )
     .await;
     let _dl = mock_redirect(
-        &mut server,
+        &server,
         "/attachments/2/data",
         "https://launchpadlibrarian.net/1000/trace.log",
     )
@@ -207,10 +202,10 @@ async fn bug_comments_rich_matches_snapshot() {
 
 #[tokio::test]
 async fn bug_subscriptions_rich_matches_snapshot() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
-    let _subs = mock_get(
-        &mut server,
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
+    let _subs = mock_get_json(
+        &server,
         "/bugs/42/subscriptions",
         &collection(vec![
             json!({
@@ -240,10 +235,10 @@ async fn bug_subscriptions_rich_matches_snapshot() {
 
 #[tokio::test]
 async fn bug_attachments_rich_matches_snapshot() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
-    let _attachments = mock_get(
-        &mut server,
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
+    let _attachments = mock_get_json(
+        &server,
         "/bugs/42/attachments",
         &collection(vec![
             json!({
@@ -262,13 +257,13 @@ async fn bug_attachments_rich_matches_snapshot() {
     )
     .await;
     let _dl1 = mock_redirect(
-        &mut server,
+        &server,
         "/attachments/10/data",
         "https://launchpadlibrarian.net/2001/debdiff.patch",
     )
     .await;
     let _dl2 = mock_redirect(
-        &mut server,
+        &server,
         "/attachments/11/data",
         "https://launchpadlibrarian.net/2002/journal.txt",
     )
@@ -282,10 +277,10 @@ async fn bug_attachments_rich_matches_snapshot() {
 
 #[tokio::test]
 async fn bug_watches_rich_matches_snapshot() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
-    let _watches = mock_get(
-        &mut server,
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
+    let _watches = mock_get_json(
+        &server,
         "/bugs/42/bug_watches",
         &collection(vec![
             json!({
@@ -305,8 +300,8 @@ async fn bug_watches_rich_matches_snapshot() {
         ]),
     )
     .await;
-    let _tasks = mock_get(
-        &mut server,
+    let _tasks = mock_get_json(
+        &server,
         "/bugs/42/bug_tasks",
         &collection(vec![json!({
             "bug_target_display_name": "curl (Ubuntu)",
@@ -450,10 +445,10 @@ async fn bug_mutations_color_names_and_render_warnings_in_rich_mode() {
     let name = "\x1b[1m\x1b[36m";
     let reset = "\x1b[0m";
 
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
-    let _tasks = mock_get(
-        &mut server,
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
+    let _tasks = mock_get_json(
+        &server,
         "/bugs/42/bug_tasks",
         &collection(vec![json!({
             "bug_target_display_name": "curl (Ubuntu)",
@@ -463,34 +458,36 @@ async fn bug_mutations_color_names_and_render_warnings_in_rich_mode() {
     )
     .await;
     let _patch_task = server
-        .mock("PATCH", "/ubuntu/+source/curl/+bug/42")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(
-            json!({
-                "bug_target_display_name": "curl (Ubuntu)",
-                "assignee_link": format!("{base}/~jdoe"),
-                "self_link": format!("{base}/ubuntu/+source/curl/+bug/42"),
-            })
-            .to_string(),
-        )
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(PATCH).path("/ubuntu/+source/curl/+bug/42");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    json!({
+                        "bug_target_display_name": "curl (Ubuntu)",
+                        "assignee_link": format!("{base}/~jdoe"),
+                        "self_link": format!("{base}/ubuntu/+source/curl/+bug/42"),
+                    })
+                    .to_string(),
+                );
+        })
         .await;
     let _sub = server
-        .mock("POST", "/bugs/42")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(
-            json!({
-                "person_link": format!("{base}/~jdoe"),
-                "self_link": format!("{base}/bugs/42/+subscription/jdoe"),
-            })
-            .to_string(),
-        )
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(POST).path("/bugs/42");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    json!({
+                        "person_link": format!("{base}/~jdoe"),
+                        "self_link": format!("{base}/bugs/42/+subscription/jdoe"),
+                    })
+                    .to_string(),
+                );
+        })
         .await;
-    let _bug = mock_get(
-        &mut server,
+    let _bug = mock_get_json(
+        &server,
         "/bugs/42",
         &json!({
             "id": 42,
@@ -501,19 +498,20 @@ async fn bug_mutations_color_names_and_render_warnings_in_rich_mode() {
     )
     .await;
     let _patch_bug = server
-        .mock("PATCH", "/bugs/42")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(
-            json!({
-                "id": 42,
-                "title": "Test bug",
-                "tags": ["old", "focal"],
-                "self_link": format!("{base}/bugs/42"),
-            })
-            .to_string(),
-        )
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(PATCH).path("/bugs/42");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    json!({
+                        "id": 42,
+                        "title": "Test bug",
+                        "tags": ["old", "focal"],
+                        "self_link": format!("{base}/bugs/42"),
+                    })
+                    .to_string(),
+                );
+        })
         .await;
 
     let assignee = run_bug(
@@ -594,10 +592,10 @@ async fn bug_mutations_color_names_and_render_warnings_in_rich_mode() {
 
 #[tokio::test]
 async fn bug_and_git_comments_normalize_usernames_and_dates() {
-    let mut server = mockito::Server::new_async().await;
-    let base = server.url();
-    let _comments = mock_get(
-        &mut server,
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
+    let _comments = mock_get_json(
+        &server,
         "/bugs/7/messages",
         &collection(vec![json!({
             "index": 1,
@@ -608,7 +606,7 @@ async fn bug_and_git_comments_normalize_usernames_and_dates() {
         })]),
     )
     .await;
-    let _attachments = mock_get(&mut server, "/bugs/7/attachments", &collection(vec![])).await;
+    let _attachments = mock_get_json(&server, "/bugs/7/attachments", &collection(vec![])).await;
 
     let bug_out = run_bug(&server, &["lpcli", "bug", "comments", "--bug-id", "7"])
         .await

@@ -228,6 +228,7 @@ mod tests {
     use crate::hardware_tokens::{
         HARDWARE_CONSUMER_KEY, HardwareTokenCredentials, HardwareTokenGrant,
     };
+    use httpmock::{Method::GET, MockServer};
 
     fn test_classic_creds() -> auth::Credentials {
         auth::Credentials::new("lpcli", "tok", "topsecret")
@@ -235,24 +236,23 @@ mod tests {
 
     #[tokio::test]
     async fn check_auth_follows_same_origin_me_link() {
-        let mut server = mockito::Server::new_async().await;
-        let base = server.url();
+        let server = MockServer::start_async().await;
+        let base = server.base_url();
         let dir = tempfile::tempdir().unwrap();
         let store = GrantStore::File(dir.path().join("missing-grant.json"));
 
         let root = server
-            .mock("GET", "/")
-            .with_status(200)
-            .with_body(format!(r#"{{"me_link": "{base}/people/+me"}}"#))
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/");
+                then.status(200)
+                    .body(format!(r#"{{"me_link": "{base}/people/+me"}}"#));
+            })
             .await;
         let me = server
-            .mock("GET", "/people/+me")
-            .with_status(200)
-            .with_body(r#"{"name": "alice"}"#)
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/people/+me");
+                then.status(200).body(r#"{"name": "alice"}"#);
+            })
             .await;
 
         let status = check_auth_with(&store, || Ok(test_classic_creds()), Some(&base)).await;
@@ -267,24 +267,20 @@ mod tests {
 
     #[tokio::test]
     async fn check_auth_rejects_cross_origin_and_credentialed_me_link() {
-        let mut api = mockito::Server::new_async().await;
-        let mut foreign = mockito::Server::new_async().await;
-        let api_base = api.url();
-        let foreign_base = foreign.url();
+        let api = MockServer::start_async().await;
+        let foreign = MockServer::start_async().await;
+        let api_base = api.base_url();
+        let foreign_base = foreign.base_url();
         let dir = tempfile::tempdir().unwrap();
         let store = GrantStore::File(dir.path().join("missing-grant.json"));
 
-        let never_foreign = foreign
-            .mock("GET", mockito::Matcher::Any)
-            .expect(0)
-            .create_async()
-            .await;
+        let never_foreign = crate::test_support::mock_never_foreign(&foreign).await;
         let root_cross = api
-            .mock("GET", "/")
-            .with_status(200)
-            .with_body(format!(r#"{{"me_link": "{foreign_base}/people/+me"}}"#))
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/");
+                then.status(200)
+                    .body(format!(r#"{{"me_link": "{foreign_base}/people/+me"}}"#));
+            })
             .await;
 
         let status = check_auth_with(&store, || Ok(test_classic_creds()), Some(&api_base)).await;
@@ -292,6 +288,7 @@ mod tests {
         assert_eq!(status.username, None);
         assert_eq!(status.hardware_error, None);
         root_cross.assert_async().await;
+        root_cross.delete_async().await;
 
         // Embedded userinfo credentials in same-origin me_link are also refused.
         let authed_host = api_base
@@ -299,24 +296,20 @@ mod tests {
             .map(|rest| format!("http://user:secret@{rest}/people/+me"))
             .unwrap();
         let root_creds = api
-            .mock("GET", "/")
-            .with_status(200)
-            .with_body(format!(r#"{{"me_link": "{authed_host}"}}"#))
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET).path("/");
+                then.status(200)
+                    .body(format!(r#"{{"me_link": "{authed_host}"}}"#));
+            })
             .await;
-        let never_me = api
-            .mock("GET", "/people/+me")
-            .expect(0)
-            .create_async()
-            .await;
+        let never_me = crate::test_support::mock_never(&api, GET, "/people/+me").await;
 
         let status = check_auth_with(&store, || Ok(test_classic_creds()), Some(&api_base)).await;
         assert!(status.logged_in);
         assert_eq!(status.username, None);
         root_creds.assert_async().await;
-        never_me.assert_async().await;
-        never_foreign.assert_async().await;
+        never_me.assert_calls_async(0).await;
+        never_foreign.assert_calls_async(0).await;
     }
 
     #[tokio::test]

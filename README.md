@@ -1220,6 +1220,7 @@ src/
   download.rs       — File download utilities
   access_tokens.rs  — Personal access tokens
   status.rs         — Server status and connectivity checks
+  test_support.rs   — Shared httpmock helpers for library unit tests
   time.rs           — RFC 3339 timestamp helpers
   error.rs          — LpError type
 
@@ -1231,12 +1232,13 @@ src/
       display.rs    — Terminal table formatting
       output.rs     — Output modes, renderers, field selection, and structured errors
       tests.rs      — CLI argument, documentation-example, and handler-helper tests
-      tests/        — Command snapshot tests
+      tests/        — Command snapshot tests and shared CLI mock helpers (mock_support.rs)
 
 docs/
   json-output.md    — The versioned JSON output contract
 
-tests/              — Mocked HTTP integration tests
+tests/              — Mocked HTTP integration tests, recorded Launchpad fixtures (fixtures/),
+                      shared helpers (support/), and harness self-tests (support_selftest.rs)
 ```
 
 ---
@@ -1252,13 +1254,16 @@ automatically in CI.
 2. Write idiomatic Rust following [the project rules](AGENTS.md) and
    [Rust conventions](rust-instructions.md).
 3. Add or update inline library tests, CLI tests in `src/bin/lpcli/tests.rs`, or
-   integration tests in `tests/` for changed behaviour. Use mocked HTTP responses
-   and isolated filesystem/subprocess fixtures for routine validation. Some
-   integration tests replay real Launchpad responses recorded under
-   `tests/fixtures/`; refresh them with
-   `LPCLI_RECORD_FIXTURES=1 cargo test --test <name>` (see `tests/support/mod.rs`).
-4. Run the CI-equivalent checks below and the documentation tests.
-5. Open a pull request against `main`.
+   integration tests in `tests/` for changed behaviour. Use `httpmock` for
+   mocked HTTP responses and isolated filesystem/subprocess fixtures for routine
+   validation.
+4. Integration tests for real-shape public reads replay anonymous Launchpad JSON
+   responses recorded under `tests/fixtures/<suite>/<name>.json`. Refresh them
+   with `LPCLI_RECORD_FIXTURES=1 cargo test --test <name>` (see
+   `tests/support/mod.rs`); record only public, anonymous GET responses (never
+   credentials) and review the diff before committing.
+5. Run the CI-equivalent checks below and the documentation tests.
+6. Open a pull request against `main`.
 
 ```bash
 cargo fmt -- --check

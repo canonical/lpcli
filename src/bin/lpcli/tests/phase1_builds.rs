@@ -1,39 +1,16 @@
 //! Phase 1 CLI tests for `lpcli package build show | logs | retry`.
 
+#[cfg(feature = "authentication")]
+use super::mock_support::mock_never;
+use super::mock_support::{LP, mock_get_json, mock_get_json_when, mock_never_when, rebase, stable};
 #[allow(unused_imports)]
 use super::*;
 use crate::output::tests::assert_plain_invariants;
+#[cfg(feature = "authentication")]
+use httpmock::Method::POST;
+use httpmock::{Method::GET, MockServer};
 use lpcli::error::LpError;
-use mockito::Matcher;
 use serde_json::{Value, json};
-
-const LP: &str = "https://api.launchpad.net/devel";
-
-fn rebase(value: Value, base: &str) -> Value {
-    match value {
-        Value::String(text) => Value::String(text.replace(LP, base)),
-        Value::Array(values) => values.into_iter().map(|v| rebase(v, base)).collect(),
-        Value::Object(map) => map
-            .into_iter()
-            .map(|(key, value)| (key, rebase(value, base)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-        other => other,
-    }
-}
-
-fn stable(value: &Value, base: &str) -> Value {
-    match value {
-        Value::String(text) => Value::String(text.replace(base, LP)),
-        Value::Array(values) => values.iter().map(|v| stable(v, base)).collect(),
-        Value::Object(map) => map
-            .iter()
-            .map(|(key, value)| (key.replace(base, LP), stable(value, base)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-        other => other.clone(),
-    }
-}
 
 fn render(report: &Report, mode: OutputMode) -> String {
     Output::fixed(mode, false, 100).render(report)
@@ -104,8 +81,8 @@ fn ppa_build_json(
 
 #[tokio::test]
 async fn package_build_show_renders_ppa_build() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let body = rebase(
         ppa_build_json(
             33961943,
@@ -117,13 +94,12 @@ async fn package_build_show_renders_ppa_build() {
         ),
         &base,
     );
-    let mock = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test/+build/33961943")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(body.to_string())
-        .create_async()
-        .await;
+    let mock = mock_get_json(
+        &server,
+        "/~jdoe/+archive/ubuntu/test/+build/33961943",
+        &body,
+    )
+    .await;
 
     let client = mock_read_client(&server, true);
     let report = build_show_report(
@@ -157,24 +133,19 @@ fn stable_text(text: &str, base: &str) -> String {
 
 #[tokio::test]
 async fn package_build_logs_downloads_public_logs_skips_missing_and_reports_partial() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
 
-    let ppa_mock = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test")
-        .match_query(Matcher::Missing)
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(
-            json!({
-                "name": "test",
-                "self_link": format!("{base}/~jdoe/+archive/ubuntu/test"),
-            })
-            .to_string(),
-        )
-        .expect(1)
-        .create_async()
-        .await;
+    let ppa_mock = mock_get_json_when(
+        &server,
+        "/~jdoe/+archive/ubuntu/test",
+        |when| when.query_param_count(".*", ".*", 0),
+        &json!({
+            "name": "test",
+            "self_link": format!("{base}/~jdoe/+archive/ubuntu/test"),
+        }),
+    )
+    .await;
 
     let b1 = rebase(
         ppa_build_json(
@@ -204,31 +175,32 @@ async fn package_build_logs_downloads_public_logs_skips_missing_and_reports_part
         &base,
     );
 
-    let records_mock = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getBuildRecords".into()),
-            Matcher::UrlEncoded("build_state".into(), "Failed to build".into()),
-        ]))
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(json!({"start": 0, "entries": [b1, b2, b3]}).to_string())
-        .create_async()
-        .await;
+    let records_mock = mock_get_json_when(
+        &server,
+        "/~jdoe/+archive/ubuntu/test",
+        |when| {
+            when.query_param("ws.op", "getBuildRecords")
+                .query_param("build_state", "Failed to build")
+        },
+        &json!({"start": 0, "entries": [b1, b2, b3]}),
+    )
+    .await;
 
     let log_ok = server
-        .mock("GET", "/+files/shared_log.txt.gz")
-        .match_header("authorization", Matcher::Missing)
-        .with_status(200)
-        .with_body(b"build-log-content")
-        .expect(2)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path("/+files/shared_log.txt.gz")
+                .header_missing("authorization");
+            then.status(200).body(b"build-log-content");
+        })
         .await;
     let upload_missing = server
-        .mock("GET", "/+files/missing_upload.log")
-        .match_header("authorization", Matcher::Missing)
-        .with_status(404)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path("/+files/missing_upload.log")
+                .header_missing("authorization");
+            then.status(404);
+        })
         .await;
 
     let dir = tempfile::tempdir().unwrap();
@@ -277,15 +249,15 @@ async fn package_build_logs_downloads_public_logs_skips_missing_and_reports_part
 
     ppa_mock.assert_async().await;
     records_mock.assert_async().await;
-    log_ok.assert_async().await;
+    log_ok.assert_calls_async(2).await;
     upload_missing.assert_async().await;
 }
 
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn package_build_retry_single_eligible_and_ineligible_and_quiet() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let eligible_body = rebase(
         ppa_build_json(
             201,
@@ -307,40 +279,37 @@ async fn package_build_retry_single_eligible_and_ineligible_and_quiet() {
     );
 
     let get_201 = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test/+build/201")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(eligible_body.to_string())
-        .expect(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path("/~jdoe/+archive/ubuntu/test/+build/201");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(eligible_body.to_string())
+                .up_to_n_times(1);
+        })
         .await;
     let post_201 = server
-        .mock("POST", "/~jdoe/+archive/ubuntu/test/+build/201")
-        .match_body(Matcher::UrlEncoded("ws.op".into(), "retry".into()))
-        .with_status(200)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/~jdoe/+archive/ubuntu/test/+build/201")
+                .form_urlencoded_tuple("ws.op", "retry");
+            then.status(200);
+        })
         .await;
-    let readback_201 = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test/+build/201")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(retried_body.to_string())
-        .expect(1)
-        .create_async()
-        .await;
+    let readback_201 = mock_get_json(
+        &server,
+        "/~jdoe/+archive/ubuntu/test/+build/201",
+        &retried_body,
+    )
+    .await;
 
-    let get_202 = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test/+build/202")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(ineligible_body.to_string())
-        .create_async()
-        .await;
-    let no_post_202 = server
-        .mock("POST", "/~jdoe/+archive/ubuntu/test/+build/202")
-        .expect(0)
-        .create_async()
-        .await;
+    let get_202 = mock_get_json(
+        &server,
+        "/~jdoe/+archive/ubuntu/test/+build/202",
+        &ineligible_body,
+    )
+    .await;
+    let no_post_202 = mock_never(&server, POST, "/~jdoe/+archive/ubuntu/test/+build/202").await;
 
     let client = mock_read_client(&server, true);
     let req_ok = BuildRetryRequest {
@@ -396,31 +365,26 @@ async fn package_build_retry_single_eligible_and_ineligible_and_quiet() {
     post_201.assert_async().await;
     readback_201.assert_async().await;
     get_202.assert_async().await;
-    no_post_202.assert_async().await;
+    no_post_202.assert_calls_async(0).await;
 }
 
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn package_build_retry_bulk_dry_run_confirm_and_save_logs_prevents_retry_on_backup_failure() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let dir = tempfile::tempdir().unwrap();
 
-    let ppa_mock = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test")
-        .match_query(Matcher::Missing)
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(
-            json!({
-                "name": "test",
-                "self_link": format!("{base}/~jdoe/+archive/ubuntu/test"),
-            })
-            .to_string(),
-        )
-        .expect(3)
-        .create_async()
-        .await;
+    let ppa_mock = mock_get_json_when(
+        &server,
+        "/~jdoe/+archive/ubuntu/test",
+        |when| when.query_param_count(".*", ".*", 0),
+        &json!({
+            "name": "test",
+            "self_link": format!("{base}/~jdoe/+archive/ubuntu/test"),
+        }),
+    )
+    .await;
 
     // 301 matches noble/amd64 failed + retryable + good log.
     let b301 = rebase(
@@ -457,69 +421,54 @@ async fn package_build_retry_bulk_dry_run_confirm_and_save_logs_prevents_retry_o
         &base,
     );
 
-    let records_mock = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getBuildRecords".into()),
-            Matcher::UrlEncoded("build_state".into(), "Failed to build".into()),
-        ]))
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(json!({"start": 0, "entries": [b301, b302, b303, b304]}).to_string())
-        .expect(3)
-        .create_async()
-        .await;
+    let records_mock = mock_get_json_when(
+        &server,
+        "/~jdoe/+archive/ubuntu/test",
+        |when| {
+            when.query_param("ws.op", "getBuildRecords")
+                .query_param("build_state", "Failed to build")
+        },
+        &json!({"start": 0, "entries": [b301, b302, b303, b304]}),
+    )
+    .await;
 
     let log_301 = server
-        .mock("GET", "/+files/b301.txt.gz")
-        .match_header("authorization", Matcher::Missing)
-        .with_status(200)
-        .with_body(b"saved-301")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path("/+files/b301.txt.gz")
+                .header_missing("authorization");
+            then.status(200).body(b"saved-301");
+        })
         .await;
     let log_302_fail = server
-        .mock("GET", "/+files/b302_fail.txt.gz")
-        .with_status(500)
-        .with_body("storage error")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/+files/b302_fail.txt.gz");
+            then.status(500).body("storage error");
+        })
         .await;
 
     let post_301 = server
-        .mock("POST", "/~jdoe/+archive/ubuntu/test/+build/301")
-        .match_body(Matcher::UrlEncoded("ws.op".into(), "retry".into()))
-        .with_status(200)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/~jdoe/+archive/ubuntu/test/+build/301")
+                .form_urlencoded_tuple("ws.op", "retry");
+            then.status(200);
+        })
         .await;
-    let readback_301 = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test/+build/301")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(
-            rebase(
-                ppa_build_json(301, "noble", "amd64", "Needs building", false, None),
-                &base,
-            )
-            .to_string(),
-        )
-        .create_async()
-        .await;
+    let readback_301 = mock_get_json(
+        &server,
+        "/~jdoe/+archive/ubuntu/test/+build/301",
+        &rebase(
+            ppa_build_json(301, "noble", "amd64", "Needs building", false, None),
+            &base,
+        ),
+    )
+    .await;
 
     // Critical regression guard: 302 must receive zero POST retry requests because saving its log failed!
-    let no_post_302 = server
-        .mock("POST", "/~jdoe/+archive/ubuntu/test/+build/302")
-        .expect(0)
-        .create_async()
-        .await;
-    let no_post_303 = server
-        .mock("POST", "/~jdoe/+archive/ubuntu/test/+build/303")
-        .expect(0)
-        .create_async()
-        .await;
-    let no_post_304 = server
-        .mock("POST", "/~jdoe/+archive/ubuntu/test/+build/304")
-        .expect(0)
-        .create_async()
-        .await;
+    let no_post_302 = mock_never(&server, POST, "/~jdoe/+archive/ubuntu/test/+build/302").await;
+    let no_post_303 = mock_never(&server, POST, "/~jdoe/+archive/ubuntu/test/+build/303").await;
+    let no_post_304 = mock_never(&server, POST, "/~jdoe/+archive/ubuntu/test/+build/304").await;
 
     let client = mock_read_client(&server, true);
     let save_dir = dir.path().join("backup-logs");
@@ -654,18 +603,13 @@ async fn package_build_retry_bulk_dry_run_confirm_and_save_logs_prevents_retry_o
         stable(&executed.report.json, &base)
     );
 
-    for mock in [
-        ppa_mock,
-        records_mock,
-        log_301,
-        log_302_fail,
-        post_301,
-        readback_301,
-        no_post_302,
-        no_post_303,
-        no_post_304,
-    ] {
+    ppa_mock.assert_calls_async(3).await;
+    records_mock.assert_calls_async(3).await;
+    for mock in [log_301, log_302_fail, post_301, readback_301] {
         mock.assert_async().await;
+    }
+    for mock in [no_post_302, no_post_303, no_post_304] {
+        mock.assert_calls_async(0).await;
     }
 }
 
@@ -700,22 +644,18 @@ fn bulk_retry_confirmation_accepts_short_yes_and_rejects_oversized_lines() {
 
 #[tokio::test]
 async fn ppa_build_records_pagination_detects_cycles_and_enforces_page_cap() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
-    let ppa_mock = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test")
-        .match_query(Matcher::Missing)
-        .with_status(200)
-        .with_body(
-            json!({
-                "name": "test",
-                "self_link": format!("{base}/~jdoe/+archive/ubuntu/test"),
-            })
-            .to_string(),
-        )
-        .expect(2)
-        .create_async()
-        .await;
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
+    let ppa_mock = mock_get_json_when(
+        &server,
+        "/~jdoe/+archive/ubuntu/test",
+        |when| when.query_param_count(".*", ".*", 0),
+        &json!({
+            "name": "test",
+            "self_link": format!("{base}/~jdoe/+archive/ubuntu/test"),
+        }),
+    )
+    .await;
 
     let arm_entry = rebase(
         ppa_build_json(401, "noble", "arm64", "Failed to build", true, None),
@@ -726,58 +666,58 @@ async fn ppa_build_records_pagination_detects_cycles_and_enforces_page_cap() {
 
     // Cycle test: page 1 -> page 2 -> page 1 -> cyclic error on repeat visit.
     let p1 = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getBuildRecords".into()),
-            Matcher::UrlEncoded("ws.start".into(), "0".into()),
-        ]))
-        .with_status(200)
-        .with_body(
-            json!({
-                "start": 0,
-                "entries": [arm_entry],
-                "next_collection_link": format!("{base}{page2_url}"),
-            })
-            .to_string(),
-        )
-        .expect(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path("/~jdoe/+archive/ubuntu/test")
+                .query_param("ws.op", "getBuildRecords")
+                .query_param("ws.start", "0");
+            then.status(200)
+                .body(
+                    json!({
+                        "start": 0,
+                        "entries": [arm_entry],
+                        "next_collection_link": format!("{base}{page2_url}"),
+                    })
+                    .to_string(),
+                )
+                .up_to_n_times(1);
+        })
         .await;
     let p2 = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getBuildRecords".into()),
-            Matcher::UrlEncoded("ws.start".into(), "50".into()),
-        ]))
-        .with_status(200)
-        .with_body(
-            json!({
-                "start": 50,
-                "entries": [arm_entry],
-                "next_collection_link": format!("{base}{page1_url}"),
-            })
-            .to_string(),
-        )
-        .expect(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path("/~jdoe/+archive/ubuntu/test")
+                .query_param("ws.op", "getBuildRecords")
+                .query_param("ws.start", "50");
+            then.status(200)
+                .body(
+                    json!({
+                        "start": 50,
+                        "entries": [arm_entry],
+                        "next_collection_link": format!("{base}{page1_url}"),
+                    })
+                    .to_string(),
+                )
+                .up_to_n_times(1);
+        })
         .await;
     let initial_cyclic = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getBuildRecords".into()),
-            Matcher::UrlEncoded("ws.size".into(), "50".into()),
-        ]))
-        .with_status(200)
-        .with_body(
-            json!({
-                "start": 0,
-                "entries": [arm_entry],
-                "next_collection_link": format!("{base}{page2_url}"),
-            })
-            .to_string(),
-        )
-        .expect(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET)
+                .path("/~jdoe/+archive/ubuntu/test")
+                .query_param("ws.op", "getBuildRecords")
+                .query_param("ws.size", "50");
+            then.status(200)
+                .body(
+                    json!({
+                        "start": 0,
+                        "entries": [arm_entry],
+                        "next_collection_link": format!("{base}{page2_url}"),
+                    })
+                    .to_string(),
+                )
+                .up_to_n_times(1);
+        })
         .await;
 
     let client = mock_read_client(&server, true);
@@ -817,51 +757,39 @@ async fn ppa_build_records_pagination_detects_cycles_and_enforces_page_cap() {
 
     // Max-pages cap test: stops after max_pages=2 without fetching page 3.
     let page3_url = "/~jdoe/+archive/ubuntu/test?ws.op=getBuildRecords&ws.start=100";
-    let cap_init = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getBuildRecords".into()),
-            Matcher::UrlEncoded("ws.size".into(), "50".into()),
-        ]))
-        .with_status(200)
-        .with_body(
-            json!({
-                "start": 0,
-                "entries": [arm_entry],
-                "next_collection_link": format!("{base}{page2_url}"),
-            })
-            .to_string(),
-        )
-        .expect(1)
-        .create_async()
-        .await;
-    let cap_p2 = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getBuildRecords".into()),
-            Matcher::UrlEncoded("ws.start".into(), "50".into()),
-        ]))
-        .with_status(200)
-        .with_body(
-            json!({
-                "start": 50,
-                "entries": [arm_entry],
-                "next_collection_link": format!("{base}{page3_url}"),
-            })
-            .to_string(),
-        )
-        .expect(1)
-        .create_async()
-        .await;
-    let no_p3 = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getBuildRecords".into()),
-            Matcher::UrlEncoded("ws.start".into(), "100".into()),
-        ]))
-        .expect(0)
-        .create_async()
-        .await;
+    let cap_init = mock_get_json_when(
+        &server,
+        "/~jdoe/+archive/ubuntu/test",
+        |when| {
+            when.query_param("ws.op", "getBuildRecords")
+                .query_param("ws.size", "50")
+        },
+        &json!({
+            "start": 0,
+            "entries": [arm_entry],
+            "next_collection_link": format!("{base}{page2_url}"),
+        }),
+    )
+    .await;
+    let cap_p2 = mock_get_json_when(
+        &server,
+        "/~jdoe/+archive/ubuntu/test",
+        |when| {
+            when.query_param("ws.op", "getBuildRecords")
+                .query_param("ws.start", "50")
+        },
+        &json!({
+            "start": 50,
+            "entries": [arm_entry],
+            "next_collection_link": format!("{base}{page3_url}"),
+        }),
+    )
+    .await;
+    let no_p3 = mock_never_when(&server, GET, "/~jdoe/+archive/ubuntu/test", |when| {
+        when.query_param("ws.op", "getBuildRecords")
+            .query_param("ws.start", "100")
+    })
+    .await;
 
     let capped =
         resolve_ppa_build_records_filtered_with_max_pages(&client, &ppa, &filter, Some("noble"), 2)
@@ -870,16 +798,16 @@ async fn ppa_build_records_pagination_detects_cycles_and_enforces_page_cap() {
     assert!(!capped.complete);
     assert!(capped.builds.is_empty());
 
-    ppa_mock.assert_async().await;
+    ppa_mock.assert_calls_async(2).await;
     cap_init.assert_async().await;
     cap_p2.assert_async().await;
-    no_p3.assert_async().await;
+    no_p3.assert_calls_async(0).await;
 }
 
 #[tokio::test]
 async fn build_logs_preserves_existing_files_names_upload_logs_and_redacts_bad_urls() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let dir = tempfile::tempdir().unwrap();
 
     let mut b1 = rebase(
@@ -901,23 +829,18 @@ async fn build_logs_preserves_existing_files_names_upload_logs_and_redacts_bad_u
     b2["build_log_url"] =
         json!("https://user:supersecret@example.invalid/..%2fbad?tok=abc\u{202E}");
 
-    let b1_mock = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test/+build/501")
-        .with_status(200)
-        .with_body(b1.to_string())
-        .create_async()
-        .await;
+    let b1_mock = mock_get_json(&server, "/~jdoe/+archive/ubuntu/test/+build/501", &b1).await;
     let log_a = server
-        .mock("GET", "/+files/a/build.log")
-        .with_status(200)
-        .with_body(b"new-build-log")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/+files/a/build.log");
+            then.status(200).body(b"new-build-log");
+        })
         .await;
     let log_b = server
-        .mock("GET", "/+files/b/build.log")
-        .with_status(200)
-        .with_body(b"new-upload-log")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/+files/b/build.log");
+            then.status(200).body(b"new-upload-log");
+        })
         .await;
 
     // Pre-existing file with the same target name must stay intact; new log uses -2.
@@ -958,12 +881,7 @@ async fn build_logs_preserves_existing_files_names_upload_logs_and_redacts_bad_u
     );
 
     // Unsafe URL with credentials, query, and bidi control characters must be redacted in report.
-    let b2_mock = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test/+build/502")
-        .with_status(200)
-        .with_body(b2.to_string())
-        .create_async()
-        .await;
+    let b2_mock = mock_get_json(&server, "/~jdoe/+archive/ubuntu/test/+build/502", &b2).await;
     let executed_bad = execute_build_logs(
         &client,
         &BuildLogsRequest {
@@ -1052,8 +970,8 @@ async fn build_logs_preserves_existing_files_names_upload_logs_and_redacts_bad_u
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn retry_save_logs_partial_exit_7_when_retry_post_fails_after_local_backup() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
     let dir = tempfile::tempdir().unwrap();
 
     let b = rebase(
@@ -1067,23 +985,19 @@ async fn retry_save_logs_partial_exit_7_when_retry_post_fails_after_local_backup
         ),
         &base,
     );
-    let get_b = server
-        .mock("GET", "/~jdoe/+archive/ubuntu/test/+build/601")
-        .with_status(200)
-        .with_body(b.to_string())
-        .create_async()
-        .await;
+    let get_b = mock_get_json(&server, "/~jdoe/+archive/ubuntu/test/+build/601", &b).await;
     let log_b = server
-        .mock("GET", "/+files/b601.txt.gz")
-        .with_status(200)
-        .with_body(b"backed-up-before-403")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(GET).path("/+files/b601.txt.gz");
+            then.status(200).body(b"backed-up-before-403");
+        })
         .await;
     let post_forbidden = server
-        .mock("POST", "/~jdoe/+archive/ubuntu/test/+build/601")
-        .with_status(403)
-        .with_body("not allowed")
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/~jdoe/+archive/ubuntu/test/+build/601");
+            then.status(403).body("not allowed");
+        })
         .await;
 
     let client = mock_read_client(&server, true);
@@ -1139,8 +1053,8 @@ async fn retry_save_logs_partial_exit_7_when_retry_post_fails_after_local_backup
 #[cfg(feature = "authentication")]
 #[tokio::test]
 async fn fallback_build_resolution_deduplicates_and_package_builds_filters_pocket() {
-    let mut server = isolated_mock_server().await;
-    let base = server.url();
+    let server = MockServer::start_async().await;
+    let base = server.base_url();
 
     let pub1 = json!({
         "self_link": format!("{base}/ubuntu/+archive/primary/+sourcepub/10"),
@@ -1173,52 +1087,45 @@ async fn fallback_build_resolution_deduplicates_and_package_builds_filters_pocke
     wrong_pocket_build["self_link"] = json!(format!("{base}/ubuntu/+archive/primary/+build/702"));
     wrong_pocket_build["pocket"] = json!("Release");
 
-    let sources_mock = server
-        .mock("GET", "/ubuntu/+archive/primary")
-        .match_query(Matcher::AllOf(vec![
-            Matcher::UrlEncoded("ws.op".into(), "getPublishedSources".into()),
-            Matcher::UrlEncoded("pocket".into(), "Updates".into()),
-        ]))
-        .with_status(200)
-        .with_body(json!({"start": 0, "entries": [pub1, pub2]}).to_string())
-        .expect(2)
-        .create_async()
-        .await;
+    let sources_mock = mock_get_json_when(
+        &server,
+        "/ubuntu/+archive/primary",
+        |when| {
+            when.query_param("ws.op", "getPublishedSources")
+                .query_param("pocket", "Updates")
+        },
+        &json!({"start": 0, "entries": [pub1, pub2]}),
+    )
+    .await;
 
-    let builds_pub1 = server
-        .mock("GET", "/ubuntu/+archive/primary/+sourcepub/10")
-        .match_query(Matcher::UrlEncoded("ws.op".into(), "getBuilds".into()))
-        .with_status(200)
-        .with_body(json!({"start": 0, "entries": [dup_build, wrong_pocket_build]}).to_string())
-        .expect(2)
-        .create_async()
-        .await;
-    let builds_pub2 = server
-        .mock("GET", "/ubuntu/+archive/primary/+sourcepub/11")
-        .match_query(Matcher::UrlEncoded("ws.op".into(), "getBuilds".into()))
-        .with_status(200)
-        .with_body(json!({"start": 0, "entries": [dup_build]}).to_string())
-        .expect(2)
-        .create_async()
-        .await;
+    let builds_pub1 = mock_get_json_when(
+        &server,
+        "/ubuntu/+archive/primary/+sourcepub/10",
+        |when| when.query_param("ws.op", "getBuilds"),
+        &json!({"start": 0, "entries": [dup_build, wrong_pocket_build]}),
+    )
+    .await;
+    let builds_pub2 = mock_get_json_when(
+        &server,
+        "/ubuntu/+archive/primary/+sourcepub/11",
+        |when| when.query_param("ws.op", "getBuilds"),
+        &json!({"start": 0, "entries": [dup_build]}),
+    )
+    .await;
 
     let post_701 = server
-        .mock("POST", "/ubuntu/+archive/primary/+build/701")
-        .match_body(Matcher::UrlEncoded("ws.op".into(), "retry".into()))
-        .with_status(200)
-        .expect(1)
-        .create_async()
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/ubuntu/+archive/primary/+build/701")
+                .form_urlencoded_tuple("ws.op", "retry");
+            then.status(200);
+        })
         .await;
     let mut retried_701 = dup_build.clone();
     retried_701["buildstate"] = json!("Needs building");
     retried_701["can_be_retried"] = json!(false);
-    let readback_701 = server
-        .mock("GET", "/ubuntu/+archive/primary/+build/701")
-        .with_status(200)
-        .with_body(retried_701.to_string())
-        .expect(1)
-        .create_async()
-        .await;
+    let readback_701 =
+        mock_get_json(&server, "/ubuntu/+archive/primary/+build/701", &retried_701).await;
 
     let client = mock_read_client(&server, true);
     let outcome = execute_build_retry(
@@ -1279,9 +1186,9 @@ async fn fallback_build_resolution_deduplicates_and_package_builds_filters_pocke
         "unexpected Release build included: {visible_ids:?}"
     );
 
-    sources_mock.assert_async().await;
-    builds_pub1.assert_async().await;
-    builds_pub2.assert_async().await;
+    sources_mock.assert_calls_async(2).await;
+    builds_pub1.assert_calls_async(2).await;
+    builds_pub2.assert_calls_async(2).await;
     post_701.assert_async().await;
     readback_701.assert_async().await;
 }

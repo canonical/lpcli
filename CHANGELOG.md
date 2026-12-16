@@ -10,6 +10,29 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-15
+
+### Changed
+
+- Clarified `lpcli queue search` documentation in `SKILL.md` and `README.md`:
+  `--status` is required (listing all five values and noting there is no
+  all-statuses or multi-value form), `--series` defaults to the current
+  development series, `--limit` defaults to `30`, `queue search` has no
+  `--arch` filter, and added an "Is a package queued?" workflow (#111).
+- Updated `serde_json` from `1.0.154` to `1.0.157` in `Cargo.lock` (#112).
+
+### Internal
+
+- Completed migration of all library, CLI, and integration HTTP tests from
+  `mockito` to `httpmock` (`default-features = false`) and removed `mockito`
+  from dev-dependencies (#77).
+- Expanded `tests/support/mod.rs` with recursive Launchpad origin rebasing,
+  redirect-disabled anonymous fixture recording (`LPCLI_RECORD_FIXTURES=1`),
+  deduplicated atomic fixture writes, and recorded anonymous fixtures under
+  `tests/fixtures/` for bugs, bug trackers, Git repositories, and multi-page
+  project series pagination; added shared mock guards in `src/test_support.rs`,
+  `src/bin/lpcli/tests/mock_support.rs`, and `tests/support_selftest.rs`.
+
 ## [0.6.1] - 2026-12-04
 
 ### Added
@@ -466,7 +489,8 @@ The JSON output contract is documented in
 
 First tagged release.
 
-[Unreleased]: https://github.com/canonical/lpcli/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/canonical/lpcli/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/canonical/lpcli/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/canonical/lpcli/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/canonical/lpcli/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/canonical/lpcli/compare/v0.5.1...v0.5.2

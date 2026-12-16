@@ -809,6 +809,7 @@ pub fn extract_mp_id(self_link: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use httpmock::{Method::GET, MockServer};
 
     #[test]
     fn git_repository_deserialise_minimal() {
@@ -952,7 +953,7 @@ diff --git a/lib/model.py b/lib/model.py
     /// parameter-name regression fails the mock assertion.
     #[tokio::test]
     async fn list_git_repositories_queries_target_collection() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let body = r#"{
             "start": 0,
             "total_size": 1,
@@ -964,21 +965,16 @@ diff --git a/lib/model.py b/lib/model.py
             }]
         }"#;
         let mock = server
-            .mock("GET", "/+git")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getRepositories".into()),
-                mockito::Matcher::UrlEncoded(
-                    "target".into(),
-                    format!("{}/launchpad", server.url()),
-                ),
-            ]))
-            .with_status(200)
-            .with_body(body)
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+git")
+                    .query_param("ws.op", "getRepositories")
+                    .query_param("target", format!("{}/launchpad", server.base_url()));
+                then.status(200).body(body);
+            })
             .await;
 
-        let client = LaunchpadClient::anonymous().with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.base_url());
         let repos = list_git_repositories(&client, "launchpad")
             .await
             .expect("listing repositories for a target should succeed");
@@ -1003,7 +999,7 @@ diff --git a/lib/model.py b/lib/model.py
     /// a bare person name is not a valid API target.
     #[tokio::test]
     async fn list_person_git_repositories_uses_person_target() {
-        let mut server = mockito::Server::new_async().await;
+        let server = MockServer::start_async().await;
         let body = r#"{
             "start": 0,
             "total_size": 1,
@@ -1013,21 +1009,16 @@ diff --git a/lib/model.py b/lib/model.py
             }]
         }"#;
         let mock = server
-            .mock("GET", "/+git")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getRepositories".into()),
-                mockito::Matcher::UrlEncoded(
-                    "target".into(),
-                    format!("{}/~desktop-snappers", server.url()),
-                ),
-            ]))
-            .with_status(200)
-            .with_body(body)
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+git")
+                    .query_param("ws.op", "getRepositories")
+                    .query_param("target", format!("{}/~desktop-snappers", server.base_url()));
+                then.status(200).body(body);
+            })
             .await;
 
-        let client = LaunchpadClient::anonymous().with_base_url(server.url());
+        let client = LaunchpadClient::anonymous().with_base_url(server.base_url());
         let repos = list_person_git_repositories(&client, "desktop-snappers")
             .await
             .expect("listing repositories owned by a person should succeed");
@@ -1059,8 +1050,8 @@ diff --git a/lib/model.py b/lib/model.py
 
     #[tokio::test]
     async fn get_default_git_repository_queries_project_and_source_package_targets() {
-        let mut server = mockito::Server::new_async().await;
-        let client = LaunchpadClient::anonymous().with_base_url(server.url());
+        let server = MockServer::start_async().await;
+        let client = LaunchpadClient::anonymous().with_base_url(server.base_url());
 
         let project_body = serde_json::json!({
             "name": "launchpad",
@@ -1069,18 +1060,13 @@ diff --git a/lib/model.py b/lib/model.py
             "extra_launchpad_field": "kept-verbatim"
         });
         let project_mock = server
-            .mock("GET", "/+git")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getDefaultRepository".into()),
-                mockito::Matcher::UrlEncoded(
-                    "target".into(),
-                    format!("{}/launchpad", server.url()),
-                ),
-            ]))
-            .with_status(200)
-            .with_body(project_body.to_string())
-            .expect(2)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+git")
+                    .query_param("ws.op", "getDefaultRepository")
+                    .query_param("target", format!("{}/launchpad", server.base_url()));
+                then.status(200).body(project_body.to_string());
+            })
             .await;
 
         let typed = get_default_git_repository(&client, "launchpad")
@@ -1094,7 +1080,7 @@ diff --git a/lib/model.py b/lib/model.py
             .await
             .unwrap();
         assert_eq!(raw.raw, project_body);
-        project_mock.assert_async().await;
+        project_mock.assert_calls_async(2).await;
 
         let pkg_body = serde_json::json!({
             "name": "unbound",
@@ -1103,18 +1089,16 @@ diff --git a/lib/model.py b/lib/model.py
             "extra_pkg_field": 42
         });
         let pkg_mock = server
-            .mock("GET", "/+git")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getDefaultRepository".into()),
-                mockito::Matcher::UrlEncoded(
-                    "target".into(),
-                    format!("{}/ubuntu/+source/unbound", server.url()),
-                ),
-            ]))
-            .with_status(200)
-            .with_body(pkg_body.to_string())
-            .expect(2)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+git")
+                    .query_param("ws.op", "getDefaultRepository")
+                    .query_param(
+                        "target",
+                        format!("{}/ubuntu/+source/unbound", server.base_url()),
+                    );
+                then.status(200).body(pkg_body.to_string());
+            })
             .await;
 
         let pkg_typed = get_default_git_repository(&client, " ubuntu/+source/unbound ")
@@ -1128,24 +1112,22 @@ diff --git a/lib/model.py b/lib/model.py
             .await
             .unwrap();
         assert_eq!(pkg_raw.raw, pkg_body);
-        pkg_mock.assert_async().await;
+        pkg_mock.assert_calls_async(2).await;
     }
 
     #[tokio::test]
     async fn get_default_git_repository_null_response_returns_local_not_found() {
-        let mut server = mockito::Server::new_async().await;
-        let client = LaunchpadClient::anonymous().with_base_url(server.url());
+        let server = MockServer::start_async().await;
+        let client = LaunchpadClient::anonymous().with_base_url(server.base_url());
 
         let proj_mock = server
-            .mock("GET", "/+git")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getDefaultRepository".into()),
-                mockito::Matcher::UrlEncoded("target".into(), format!("{}/unbound", server.url())),
-            ]))
-            .with_status(200)
-            .with_body("null")
-            .expect(2)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+git")
+                    .query_param("ws.op", "getDefaultRepository")
+                    .query_param("target", format!("{}/unbound", server.base_url()));
+                then.status(200).body("null");
+            })
             .await;
 
         for err in [
@@ -1163,21 +1145,19 @@ diff --git a/lib/model.py b/lib/model.py
             assert!(msg.contains("ubuntu/+source/unbound"), "{msg}");
             assert!(!msg.contains("lpcli"), "{msg}");
         }
-        proj_mock.assert_async().await;
+        proj_mock.assert_calls_async(2).await;
 
         let pkg_mock = server
-            .mock("GET", "/+git")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getDefaultRepository".into()),
-                mockito::Matcher::UrlEncoded(
-                    "target".into(),
-                    format!("{}/ubuntu/+source/unbound", server.url()),
-                ),
-            ]))
-            .with_status(200)
-            .with_body("null")
-            .expect(2)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+git")
+                    .query_param("ws.op", "getDefaultRepository")
+                    .query_param(
+                        "target",
+                        format!("{}/ubuntu/+source/unbound", server.base_url()),
+                    );
+                then.status(200).body("null");
+            })
             .await;
 
         for err in [
@@ -1195,24 +1175,22 @@ diff --git a/lib/model.py b/lib/model.py
             assert!(msg.contains("'ubuntu/+source/unbound'"), "{msg}");
             assert!(!msg.contains("<distro>/+source/"), "{msg}");
         }
-        pkg_mock.assert_async().await;
+        pkg_mock.assert_calls_async(2).await;
     }
 
     #[tokio::test]
     async fn get_default_git_repository_maps_launchpad_400_target_errors() {
-        let mut server = mockito::Server::new_async().await;
-        let client = LaunchpadClient::anonymous().with_base_url(server.url());
+        let server = MockServer::start_async().await;
+        let client = LaunchpadClient::anonymous().with_base_url(server.base_url());
 
         let distro_mock = server
-            .mock("GET", "/+git")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getDefaultRepository".into()),
-                mockito::Matcher::UrlEncoded("target".into(), format!("{}/ubuntu", server.url())),
-            ]))
-            .with_status(400)
-            .with_body("target: (None, None)")
-            .expect(2)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+git")
+                    .query_param("ws.op", "getDefaultRepository")
+                    .query_param("target", format!("{}/ubuntu", server.base_url()));
+                then.status(400).body("target: (None, None)");
+            })
             .await;
 
         for err in [
@@ -1230,24 +1208,19 @@ diff --git a/lib/model.py b/lib/model.py
             assert!(msg.contains("ubuntu/+source/unbound"), "{msg}");
             assert!(!msg.contains("lpcli"), "{msg}");
         }
-        distro_mock.assert_async().await;
+        distro_mock.assert_calls_async(2).await;
 
         let missing_proj_mock = server
-            .mock("GET", "/+git")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getDefaultRepository".into()),
-                mockito::Matcher::UrlEncoded(
-                    "target".into(),
-                    format!("{}/tenacious", server.url()),
-                ),
-            ]))
-            .with_status(400)
-            .with_body(format!(
-                "target: No such object \"{}/tenacious\".",
-                server.url()
-            ))
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+git")
+                    .query_param("ws.op", "getDefaultRepository")
+                    .query_param("target", format!("{}/tenacious", server.base_url()));
+                then.status(400).body(format!(
+                    "target: No such object \"{}/tenacious\".",
+                    server.base_url()
+                ));
+            })
             .await;
 
         let err = get_default_git_repository(&client, "tenacious")
@@ -1260,21 +1233,19 @@ diff --git a/lib/model.py b/lib/model.py
         missing_proj_mock.assert_async().await;
 
         let missing_pkg_mock = server
-            .mock("GET", "/+git")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getDefaultRepository".into()),
-                mockito::Matcher::UrlEncoded(
-                    "target".into(),
-                    format!("{}/ubuntu/+source/missing", server.url()),
-                ),
-            ]))
-            .with_status(400)
-            .with_body(format!(
-                "target: No such object \"{}/ubuntu/+source/missing\".",
-                server.url()
-            ))
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+git")
+                    .query_param("ws.op", "getDefaultRepository")
+                    .query_param(
+                        "target",
+                        format!("{}/ubuntu/+source/missing", server.base_url()),
+                    );
+                then.status(400).body(format!(
+                    "target: No such object \"{}/ubuntu/+source/missing\".",
+                    server.base_url()
+                ));
+            })
             .await;
 
         let err = get_default_git_repository_raw(&client, "ubuntu/+source/missing")
@@ -1289,15 +1260,13 @@ diff --git a/lib/model.py b/lib/model.py
         missing_pkg_mock.assert_async().await;
 
         let other_400_mock = server
-            .mock("GET", "/+git")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getDefaultRepository".into()),
-                mockito::Matcher::UrlEncoded("target".into(), format!("{}/other400", server.url())),
-            ]))
-            .with_status(400)
-            .with_body("unexpected parameter error")
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+git")
+                    .query_param("ws.op", "getDefaultRepository")
+                    .query_param("target", format!("{}/other400", server.base_url()));
+                then.status(400).body("unexpected parameter error");
+            })
             .await;
 
         let err = get_default_git_repository(&client, "other400")
@@ -1310,15 +1279,13 @@ diff --git a/lib/model.py b/lib/model.py
         other_400_mock.assert_async().await;
 
         let auth_mock = server
-            .mock("GET", "/+git")
-            .match_query(mockito::Matcher::AllOf(vec![
-                mockito::Matcher::UrlEncoded("ws.op".into(), "getDefaultRepository".into()),
-                mockito::Matcher::UrlEncoded("target".into(), format!("{}/privproj", server.url())),
-            ]))
-            .with_status(401)
-            .with_body("Unauthorized")
-            .expect(1)
-            .create_async()
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/+git")
+                    .query_param("ws.op", "getDefaultRepository")
+                    .query_param("target", format!("{}/privproj", server.base_url()));
+                then.status(401).body("Unauthorized");
+            })
             .await;
 
         let err = get_default_git_repository(&client, "privproj")
@@ -1331,13 +1298,9 @@ diff --git a/lib/model.py b/lib/model.py
 
     #[tokio::test]
     async fn get_default_git_repository_rejects_invalid_targets_locally() {
-        let mut server = mockito::Server::new_async().await;
-        let zero_mock = server
-            .mock("GET", mockito::Matcher::Any)
-            .expect(0)
-            .create_async()
-            .await;
-        let client = LaunchpadClient::anonymous().with_base_url(server.url());
+        let server = MockServer::start_async().await;
+        let zero_mock = crate::test_support::mock_never_any(&server).await;
+        let client = LaunchpadClient::anonymous().with_base_url(server.base_url());
 
         for bad in [
             "",
@@ -1363,6 +1326,6 @@ diff --git a/lib/model.py b/lib/model.py
                 assert!(!err.to_string().contains("lpcli"), "{err}");
             }
         }
-        zero_mock.assert_async().await;
+        zero_mock.assert_calls_async(0).await;
     }
 }
