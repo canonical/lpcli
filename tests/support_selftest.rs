@@ -614,3 +614,99 @@ fn no_rust_source_or_test_embeds_query_string_in_mock_path_call() {
         violations.join("\n")
     );
 }
+
+fn collect_json_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let entries = std::fs::read_dir(dir)
+        .unwrap_or_else(|err| panic!("cannot read directory {}: {err}", dir.display()));
+    for entry in entries {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            collect_json_files(&path, out);
+        } else if path.extension() == Some(OsStr::new("json")) {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn recorded_fixtures_are_valid_pretty_json_and_contain_no_credentials() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixtures_dir = manifest_dir.join("tests/fixtures");
+    let mut files = Vec::new();
+    collect_json_files(&fixtures_dir, &mut files);
+    files.sort();
+    assert!(
+        !files.is_empty(),
+        "expected recorded fixtures under tests/fixtures/"
+    );
+
+    for file in files {
+        let raw = std::fs::read_to_string(&file)
+            .unwrap_or_else(|err| panic!("cannot read {}: {err}", file.display()));
+        assert!(
+            raw.ends_with('\n'),
+            "fixture {} should end with a trailing newline",
+            file.display()
+        );
+        let parsed: Value = serde_json::from_str(&raw)
+            .unwrap_or_else(|err| panic!("fixture {} is not valid JSON: {err}", file.display()));
+        assert!(
+            parsed.is_object(),
+            "fixture {} should be a Launchpad JSON object",
+            file.display()
+        );
+        let lower = raw.to_ascii_lowercase();
+        for forbidden in [
+            "oauth_token",
+            "oauth_token_secret",
+            "oauth_signature",
+            "authorization:",
+        ] {
+            assert!(
+                !lower.contains(forbidden),
+                "fixture {} unexpectedly contains credential marker {forbidden:?}",
+                file.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn cargo_manifest_excludes_mockito_and_keeps_httpmock_default_features_off() {
+    let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest_path).expect("read Cargo.toml");
+    let manifest: toml::Value = toml::from_str(&text).expect("Cargo.toml is valid TOML");
+
+    for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        if let Some(table) = manifest.get(section).and_then(toml::Value::as_table) {
+            assert!(
+                !table.contains_key("mockito"),
+                "Cargo.toml [{section}] must not re-introduce mockito"
+            );
+        }
+    }
+
+    let httpmock = manifest
+        .get("dev-dependencies")
+        .and_then(|d| d.get("httpmock"))
+        .and_then(toml::Value::as_table)
+        .expect("httpmock dev-dependency must be configured as a table");
+    assert_eq!(
+        httpmock
+            .get("default-features")
+            .and_then(toml::Value::as_bool),
+        Some(false),
+        "httpmock must keep default-features = false (avoiding serde_yaml/unsafe-libyaml)"
+    );
+    let features: Vec<&str> = httpmock
+        .get("features")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_str)
+        .collect();
+    assert!(
+        !features.contains(&"record") && !features.contains(&"standalone"),
+        "httpmock must not enable 'record' or 'standalone' (RUSTSEC-2024-0449): {features:?}"
+    );
+}

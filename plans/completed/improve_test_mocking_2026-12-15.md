@@ -1,7 +1,13 @@
 # Plan: Complete `httpmock` Migration and Recorded-Fixture Replay
 
 - **Date:** 2026-12-15
-- **Status:** In progress — Phases 1–4 complete (2026-12-15); Phase 5 pending.
+- **Status:** Complete (2026-12-15): all five phases implemented and verified
+  in both `--all-features` and `--no-default-features` configurations, with
+  `mockito` removed from `Cargo.toml` and `Cargo.lock` and review follow-ups
+  (strict URL/path validation, no-redirect recording, shared `?`-in-path guards
+  with repo-wide enforcement, and multi-page recorded replay for
+  `/launchpad/series` via `launchpad_series_page1/2.json`) complete. See
+  **Not Verified Here** below for host/PR-merge items.
 - **Issue:** [#77 — Improve test mocking frameworks](https://github.com/canonical/lpcli/issues/77)
 - **Prior work:** PR [#88](https://github.com/canonical/lpcli/pull/88) (merged 2026-11-26) added `httpmock 0.9.0` (`default-features = false`), created `tests/support/mod.rs`, recorded 3 fixtures under `tests/fixtures/raw_read_domains/`, and migrated `tests/raw_read_domains.rs`.
 - **Baseline:** lpcli 0.6.1
@@ -136,14 +142,13 @@ Verified against `httpmock 0.9.0` (`default-features = false`):
 
 All fixtures are fetched anonymously from public, long-lived Launchpad objects and checked for structural invariants rather than brittle live values:
 
-- `tests/fixtures/raw_read_domains/` *(existing, 3 files)*: `team_launchpad.json`, `project_launchpad.json`, `hello_noble_sources_page.json`.
-- `tests/fixtures/raw_bug_library/` *(new)*:
+- `tests/fixtures/raw_read_domains/` *(5 files)*: `team_launchpad.json`, `project_launchpad.json`, `hello_noble_sources_page.json`, plus `launchpad_series_page1.json` and `launchpad_series_page2.json` (`GET /launchpad/series?ws.size=5` + `next_collection_link`, exercising `load_or_record_url` + `serve_rebased`; assumes `launchpad` has 6–10 series on re-record).
+- `tests/fixtures/raw_bug_library/` *(1 file)*:
   - `bug_1.json` (`GET /bugs/1` — the historic Bug #1, guaranteed public and rich in nulls/unmodelled fields) for `get_bug_raw_returns_exact_launchpad_entry`.
-  - Optionally `bug_1_tasks_page1.json` + `bug_1_tasks_page2.json` (or `bug_1_messages_page.json`) using `serve_rebased` to verify multi-page replay against real Launchpad pagination links.
-- `tests/fixtures/bug_watch_remote/` *(new)*:
+- `tests/fixtures/bug_watch_remote/` *(1 file)*:
   - `tracker_debbugs.json` (`GET /bugs/bugtrackers?ws.op=getByName&name=debbugs`) for `get_bug_tracker_by_name_returns_tracker`.
-- `tests/fixtures/raw_mutation_domains/` *(optional, if anonymous Git endpoint is stable)*:
-  - `git_repo_launchpad.json` (a stable public Launchpad Git repository entry) for `git_repository_raw_preserves_launchpad_entry`.
+- `tests/fixtures/raw_mutation_domains/` *(1 file)*:
+  - `git_repo_launchpad.json` (`GET /~launchpad/launchpad/+git/launchpad`) for `git_repository_raw_preserves_launchpad_entry`.
 
 ## Implementation Phases
 
@@ -185,7 +190,7 @@ Each phase is sized for an independent, bisectable PR that passes the full CI ma
    - **Batch C:** `phase1_git.rs` (17), `phase1_identity.rs` (16), `phase1_webhook_snap_token.rs` (38), `phase4_hardening.rs` (17).
 3. Verify `INSTA_UPDATE=no cargo test` passes with **zero** snapshot diffs in both `--all-features` and `--no-default-features`.
 
-### Phase 5: Remove `mockito`, Update Docs, Verify Offline Replay & Close #77
+### Phase 5: Remove `mockito`, Update Docs, Verify Offline Replay & Close #77 *(Complete — 2026-12-15)*
 1. Remove `mockito = "1"` from `[dev-dependencies]` in `Cargo.toml` and regenerate `Cargo.lock` so `mockito` and any exclusive transitive dependencies are dropped.
 2. Confirm `git grep mockito` returns no matches in `Cargo.toml`, `Cargo.lock`, `src/`, or `tests/`.
 3. Update documentation:
@@ -236,5 +241,15 @@ git grep -n mockito -- Cargo.toml Cargo.lock src/ tests/
 unshare -rn sh -c 'ip link set lo up && cargo test --locked --test raw_read_domains --test raw_bug_library --test bug_watch_remote --test raw_mutation_domains'
 
 # Optional live fixture refresh verification (review diff before committing)
-LPCLI_RECORD_FIXTURES=1 cargo test --test raw_read_domains --test raw_bug_library --test bug_watch_remote
+LPCLI_RECORD_FIXTURES=1 cargo test --test raw_read_domains --test raw_bug_library --test bug_watch_remote --test raw_mutation_domains
 ```
+
+### Verification Record
+
+- **Verified (2026-12-15):**
+  - Full `cargo fmt -- --check`, `cargo clippy`, `RUSTDOCFLAGS="-D warnings" cargo doc`, `cargo build`, `INSTA_UPDATE=no cargo test`, and `cargo test --doc` in both `--all-features` and `--no-default-features`.
+  - `cargo audit --deny warnings` (0 vulnerabilities, 357 crates), `cargo metadata --locked`, `cargo tree --locked --target all`, CI `--no-default-features` dependency guards, and ASCII filename check.
+  - End-to-end live `LPCLI_RECORD_FIXTURES=1` dry-run across `raw_read_domains`, `raw_bug_library`, `bug_watch_remote`, and `raw_mutation_domains`.
+- **Not Verified Here:**
+  - `unshare -rn sh -c 'ip link set lo up && ...'` offline network-namespace check: the dev container does not include `ip` (`iproute2`) to bring `lo` up inside a fresh network namespace; run on a host with `iproute2` or in CI.
+  - Closing GitHub issue #77: pending PR merge.

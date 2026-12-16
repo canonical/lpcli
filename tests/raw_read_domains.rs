@@ -63,6 +63,10 @@ async fn typed_wrappers_still_decode_the_same_entries() {
     mock.assert_calls_async(2).await;
 }
 
+/// Exercises `Fixture::load_or_record_url` and `Fixture::serve_rebased` across
+/// two real Launchpad collection pages (`launchpad` currently has 8 series, so
+/// `ws.size=5` produces a two-page collection; adjust `ws.size` if Launchpad's
+/// series count ever drops to <=5 or grows past 10 on a future re-record).
 #[tokio::test]
 async fn recorded_multipage_collection_follows_rebased_next_link() {
     let server = MockServer::start_async().await;

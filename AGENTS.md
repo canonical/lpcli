@@ -112,11 +112,24 @@ lpcli queue info --name mutter --status accepted --arch amd64 \
 
 ## Validation
 
-Use mocked HTTP responses and isolated filesystem/subprocess fixtures for routine
-tests. Live Launchpad mutations require explicit authorization and a suitable test
-account. Documentation examples should pass both clap parsing and `validate_cli`;
-the CLI test suite checks examples in `README.md`, `AGENTS.md`, and `SKILL.md`
-without dispatching commands or making network requests.
+Use `httpmock` (via `tests/support/mod.rs`, `src/test_support.rs`, and
+`src/bin/lpcli/tests/mock_support.rs`) for mocked HTTP responses and isolated
+filesystem/subprocess fixtures for routine tests; raw `tokio::net::TcpListener`
+responders are reserved for low-level HTTP wire-framing tests (such as chunked
+transfers, truncated streams, or non-ASCII headers). Real-shape public read
+integration tests replay anonymous Launchpad JSON responses stored under
+`tests/fixtures/<suite>/<name>.json`; refresh them with
+`LPCLI_RECORD_FIXTURES=1 cargo test --test <name>` (anonymous public GETs only;
+the fixture recorder does not follow redirects, never record credentials, and
+always review diffs before committing).
+Because `httpmock` returns HTTP 404 for unmatched requests (which `lpcli` maps
+to `LpError::NotFound`), tests expecting `NotFound` must assert their mock call
+counts, and mock `.path(...)` calls must never embed `?query` strings (enforced
+by `tests/support_selftest.rs`). Live Launchpad mutations require explicit
+authorization and a suitable test account. Documentation examples should pass
+both clap parsing and `validate_cli`; the CLI test suite checks examples in
+`README.md`, `AGENTS.md`, and `SKILL.md` without dispatching commands or making
+network requests.
 
 Command output is snapshot-tested with [insta](https://insta.rs): the JSON of
 every read command and of representative mutations and partial failures, TSV

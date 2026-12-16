@@ -10,6 +10,18 @@ lpcli is below 1.0, Cargo treats a change in the minor version (for example,
 
 ## [Unreleased]
 
+### Internal
+
+- Completed migration of all library, CLI, and integration HTTP tests from
+  `mockito` to `httpmock` (`default-features = false`) and removed `mockito`
+  from dev-dependencies (#77).
+- Expanded `tests/support/mod.rs` with recursive Launchpad origin rebasing,
+  redirect-disabled anonymous fixture recording (`LPCLI_RECORD_FIXTURES=1`),
+  deduplicated atomic fixture writes, and recorded anonymous fixtures under
+  `tests/fixtures/` for bugs, bug trackers, Git repositories, and multi-page
+  project series pagination; added shared mock guards in `src/test_support.rs`,
+  `src/bin/lpcli/tests/mock_support.rs`, and `tests/support_selftest.rs`.
+
 ## [0.6.1] - 2026-12-04
 
 ### Added
