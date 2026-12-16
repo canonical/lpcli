@@ -24,7 +24,8 @@ access-token coordination are currently implemented on Linux.
 
 - `build.rs`: reserves a 4 MiB stack for Windows builds of the `lpcli` binary.
 - `src/lib.rs`: public library crate root and API module declarations.
-- `src/`: reusable API wrappers, HTTP client, authentication, downloads, and errors.
+- `src/`: reusable API wrappers, HTTP client, authentication, downloads, errors,
+  and shared library test-mock helpers (`src/test_support.rs`).
 - `src/hardware_tokens.rs`: hardware-bound grants, token minting, cache, and coordination.
 - `src/hardware_key.rs` and `src/hardware_key/`: security-key interfaces, CTAP2,
   PIN/UV protocols, CBOR, and Linux hidraw transport.
@@ -34,9 +35,13 @@ access-token coordination are currently implemented on Linux.
 - `src/bin/lpcli/display.rs`: terminal table formatting.
 - `src/bin/lpcli/output.rs`: output modes, renderers, `--fields`, and structured errors.
 - `src/bin/lpcli/tests.rs`: CLI parsing, documentation-example, and handler-helper tests.
-- `src/bin/lpcli/tests/`: per-domain command snapshot tests.
+- `src/bin/lpcli/tests/`: per-domain command snapshot tests and shared CLI mock
+  helpers (`mock_support.rs`).
 - `docs/json-output.md`: the versioned JSON output contract.
-- `tests/`: mocked HTTP integration tests; library modules also contain inline unit tests.
+- `tests/`: mocked HTTP integration tests, shared fixture/mock helpers
+  (`support/`), recorded anonymous Launchpad JSON fixtures (`fixtures/`), and
+  harness self-tests (`support_selftest.rs`); library modules also contain
+  inline unit tests.
 - `.github/workflows/`: build, lint, test, documentation, audit, and publishing workflows.
 - `.devcontainer/`: the Ubuntu 26.04 / Rust 1.97 development environment.
 

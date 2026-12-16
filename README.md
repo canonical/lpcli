@@ -1220,6 +1220,7 @@ src/
   download.rs       — File download utilities
   access_tokens.rs  — Personal access tokens
   status.rs         — Server status and connectivity checks
+  test_support.rs   — Shared httpmock helpers for library unit tests
   time.rs           — RFC 3339 timestamp helpers
   error.rs          — LpError type
 
@@ -1231,12 +1232,13 @@ src/
       display.rs    — Terminal table formatting
       output.rs     — Output modes, renderers, field selection, and structured errors
       tests.rs      — CLI argument, documentation-example, and handler-helper tests
-      tests/        — Command snapshot tests
+      tests/        — Command snapshot tests and shared CLI mock helpers (mock_support.rs)
 
 docs/
   json-output.md    — The versioned JSON output contract
 
-tests/              — Mocked HTTP integration tests
+tests/              — Mocked HTTP integration tests, recorded Launchpad fixtures (fixtures/),
+                      shared helpers (support/), and harness self-tests (support_selftest.rs)
 ```
 
 ---
