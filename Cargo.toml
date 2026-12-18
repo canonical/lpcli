@@ -105,7 +105,7 @@ jiff = { version = "1.0.0", features = ["serde"] }
 httpdate = "1"
 
 # Ubuntu distribution information (series, pockets, components, architectures)
-ubuntu-info-rust = "0.3"
+ubuntu-info-rust = "0.5"
 
 # MIME type detection for file uploads
 mime_guess = { version = "2", optional = true }

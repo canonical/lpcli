@@ -2968,9 +2968,9 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ubuntu-info-rust"
-version = "0.3.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4389e650cf5952f40e6261b7841e5d7d48b7aa49d307611ec1d8ddc4d7b0c2a"
+checksum = "422050a09a8e56963959aff97909a4511d4326899ea8ce36a5c15e95382a715b"
 dependencies = [
  "phf",
 ]
