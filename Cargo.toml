@@ -86,7 +86,7 @@ sha2 = { version = "0.11", optional = true }
 zeroize = { version = "1", optional = true }
 
 # No-echo terminal prompts for security-key PINs and grant secrets
-rpassword = { version = "7", optional = true }
+rpassword = { version = "8", optional = true }
 
 # CLI argument parsing
 clap = { version = "4", features = ["derive"] }
